@@ -16,11 +16,17 @@ class MethodChannelGs152webkit extends Gs152webkitPlatform {
   }
 
   @override
-  Future<void> openBrowser(String url) async {
+  Future<bool> openBrowser(String url) async {
     try {
-      await methodChannel.invokeMethod('openBrowser', {'url': url});
-    } catch (e) {
-      print('Gs152pacess openBrowser error: $e');
+      return await methodChannel.invokeMethod<bool>('openBrowser', {
+            'url': url,
+          }) ??
+          false;
+    } on PlatformException catch (error) {
+      debugPrint('GS152Webkit openBrowser failed: ${error.code}');
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 }

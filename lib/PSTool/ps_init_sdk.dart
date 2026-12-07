@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 // import 'package:anythink_sdk/at_init.dart';
 import 'package:adjust_sdk/adjust.dart';
 import 'package:adjust_sdk/adjust_ad_revenue.dart';
 import 'package:adjust_sdk/adjust_attribution.dart';
 import 'package:adjust_sdk/adjust_config.dart';
+import 'package:adjust_sdk/adjust_deeplink.dart';
 import 'package:cloudx_flutter/cloudx.dart';
 import 'package:facebook_app_events/facebook_app_events.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
@@ -25,8 +27,15 @@ import 'package:thinkup_sdk/at_init.dart';
 import '../PSModel/PSAdModel.dart';
 import '../PSModel/PSFkModel.dart';
 import '../PSModel/PSNumberModel.dart';
+import 'PSFortuneAds.dart';
+import 'ps_fortune_analytics.dart';
+import 'ps_fortune_landing.dart';
+import 'ps_fortune_reward_config.dart';
+import 'PSLocale.dart';
 import 'PSTBAEventTool.dart';
 import 'PSToponChannel.dart';
+import 'fortune_ads.dart';
+import 'ps_fortune_ads_log.dart';
 
 String decsgerew(String st) => utf8.decode(base64Decode(st));
 
@@ -49,18 +58,117 @@ class PSSDKHelpers {
 
   static const _toponChannelKey = 'ps_topon_channel';
   static const _attributionTimeout = Duration(seconds: 2);
+  static const _adjustDeepLinkEvents = EventChannel(
+    'com.piggywallet.spinfun.pro/adjust_deeplinks',
+  );
   PSToponChannel? _toponChannel;
   bool _toponChannelUpdatesEnabled = false;
+  bool _fortuneAdsPrefetchStarted = false;
+  StreamSubscription<dynamic>? _adjustDeepLinkSubscription;
 
   Future<void> initSDK() async {
+    PSRequestHelpers().startEventRetry();
+    startPSFortuneAnalytics();
+    final firebaseReady = _psinitloadFireBase().catchError((Object error) {
+      'Firebase remote config initialization failed: $error'.log();
+    });
     final adjustReady = _initAdjustSDk().catchError((Object error) {
       'Adjust initialization or attribution lookup failed: $error'.log();
     });
+    if (!_fortuneAdsPrefetchStarted) {
+      _fortuneAdsPrefetchStarted = true;
+      unawaited(_prefetchFortuneAds(adjustReady, firebaseReady));
+    }
     _initCloudx();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initTopon(adjustReady));
     });
-    _psinitloadFireBase();
+  }
+
+  Future<void> _prefetchFortuneAds(
+    Future<void> adjustReady,
+    Future<void> firebaseReady,
+  ) async {
+    try {
+      final isOrganicUser = _fortuneAdsOrganicUser(adjustReady);
+      final ads = PSFortuneAds.instance;
+      // 先注册发奖回调，再启动预取，以便恢复已确认的待发奖励。
+      ads.setRewardHandler(grantPSFortuneLandingReward);
+      var headers = await FortuneAdsHeaders.fromDevice(
+        fallbackCountryCode: PSLocale.current.country,
+      );
+      while (headers.packageName.isEmpty || headers.userId.isEmpty) {
+        final reason = headers.packageName.isEmpty
+            ? 'missing_package_name'
+            : 'missing_user_id';
+        unawaited(PSFortuneAdsLog.instance.write({
+          'event': 'failed',
+          'source': 'prefetch',
+          'reason': reason,
+        }));
+        await Future<void>.delayed(const Duration(seconds: 1));
+        headers = await FortuneAdsHeaders.fromDevice(
+          fallbackCountryCode: PSLocale.current.country,
+        );
+      }
+
+      final initiallyOrganic = await isOrganicUser;
+      final provider = PSLocalProvider.instance;
+      final rewardConfig = PSFortuneRewardConfig.instance;
+      await ads.prefetch(
+        headers: headers,
+        isOrganicUser: initiallyOrganic,
+        isNewUser: provider.isFortuneFirstDay(),
+        payoutTaskCount: rewardConfig.taskNum,
+        currentTargeting: (placement) async {
+          if (placement == PSFortunePlacement.tasks) {
+            await firebaseReady.timeout(
+              const Duration(seconds: 10),
+              onTimeout: () {},
+            );
+          }
+          final channel = _toponChannel;
+          return (
+            isOrganicUser: channel == null
+                ? initiallyOrganic
+                : channel == PSToponChannel.organic,
+            isNewUser: provider.isFortuneFirstDay(),
+            payoutTaskCount: rewardConfig.taskNum,
+          );
+        },
+        placements: const [
+          PSFortunePlacement.homeIcon,
+          PSFortunePlacement.quizIcon,
+          PSFortunePlacement.wheelIcon,
+          PSFortunePlacement.wheelRewardBanner,
+          PSFortunePlacement.quizRewardBanner,
+          PSFortunePlacement.tasks,
+        ],
+      );
+    } catch (error) {
+      unawaited(
+        PSFortuneAdsLog.instance.write({
+          'event': 'failed',
+          'source': 'prefetch',
+          'type': error.runtimeType.toString(),
+        }),
+      );
+    }
+  }
+
+  Future<bool> _fortuneAdsOrganicUser(Future<void> adjustReady) async {
+    PSToponChannel? cachedChannel;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      cachedChannel = PSToponChannel.values
+          .asNameMap()[prefs.getString(_toponChannelKey)];
+    } catch (_) {
+      // Attribution can still be supplied by Adjust if the cache is unavailable.
+    }
+    if (_toponChannel == null) {
+      await adjustReady.timeout(_attributionTimeout, onTimeout: () {});
+    }
+    return (_toponChannel ?? cachedChannel) == PSToponChannel.organic;
   }
 
   void _initCloudx() async {
@@ -168,6 +276,15 @@ class PSSDKHelpers {
     Adjust.addGlobalCallbackParameter('customer_user_id', disId);
     final config = AdjustConfig(appToken1, AdjustEnvironment.production);
     config.logLevel = AdjustLogLevel.verbose;
+    if (Platform.isAndroid) {
+      // The first app open already follows the normal onboarding/home flow.
+      config.isDeferredDeeplinkOpeningEnabled = false;
+      config.deferredDeeplinkCallback = (link) {
+        if (_parseAdjustDeepLink(link) != null) {
+          'Adjust deferred deep link received'.log();
+        }
+      };
+    }
     // 归因信息
     config.attributionCallback = (AdjustAttribution attributionChangedData) {
       _recordToponChannel(attributionChangedData);
@@ -216,6 +333,16 @@ class PSSDKHelpers {
       }
     };
     Adjust.initSdk(config);
+    if (Platform.isAndroid) {
+      _adjustDeepLinkSubscription ??= _adjustDeepLinkEvents
+          .receiveBroadcastStream()
+          .listen(
+            (link) => unawaited(_processDirectAdjustLink(link)),
+            onError: (Object error) {
+              'Adjust deep link stream error: ${error.runtimeType}'.log();
+            },
+          );
+    }
     ps_event_fire('adjust_req', {});
     final attribution = await Adjust.getAttributionWithTimeout(
       _attributionTimeout.inMilliseconds,
@@ -225,18 +352,51 @@ class PSSDKHelpers {
     }
   }
 
-  void _psinitloadFireBase() async {
+  Uri? _parseAdjustDeepLink(Object? value) {
+    if (value is! String || value.isEmpty || value.length > 8192) return null;
+    final uri = Uri.tryParse(value);
+    if (uri == null || !uri.hasAuthority || uri.userInfo.isNotEmpty) return null;
+    if (uri.scheme == 'https') {
+      return uri.authority == 'piggywallet152.go.link' ? uri : null;
+    }
+    return uri.scheme == 'piggywalletspinfunpro' ||
+            uri.scheme == 'piggywalletspinfunprodebug'
+        ? uri
+        : null;
+  }
+
+  Future<void> _processDirectAdjustLink(Object? value) async {
+    final link = _parseAdjustDeepLink(value);
+    if (link == null) return;
+    'Adjust direct deep link received'.log();
+    try {
+      await Adjust.processAndResolveDeeplink(
+        AdjustDeeplink(link.toString()),
+      ).timeout(const Duration(seconds: 10));
+    } catch (error) {
+      'Adjust deep link processing failed: ${error.runtimeType}'.log();
+    }
+  }
+
+  Future<void> _psinitloadFireBase() async {
     final remoteConfig = FirebaseRemoteConfig.instance;
-    await remoteConfig.setConfigSettings(
-      RemoteConfigSettings(
-        fetchTimeout: const Duration(seconds: 10),
-        minimumFetchInterval: const Duration(hours: 1),
-      ),
-    );
     "app firebase init".log();
     "app firebase loading".log();
     try {
-      await remoteConfig.fetchAndActivate();
+      try {
+        await remoteConfig.ensureInitialized();
+        await _applyFortuneRewardConfig(remoteConfig);
+        await remoteConfig.setConfigSettings(
+          RemoteConfigSettings(
+            fetchTimeout: const Duration(seconds: 10),
+            minimumFetchInterval: const Duration(hours: 1),
+          ),
+        );
+        await remoteConfig.fetchAndActivate();
+      } finally {
+        // Offline requests can use the last activated copy.
+        await _applyFortuneRewardConfig(remoteConfig);
+      }
 
       final gp152_pig_number = remoteConfig
           .getValue('gp152_pig_number')
@@ -340,6 +500,29 @@ class PSSDKHelpers {
         // PSPigAds().init();
       }
     }
+  }
+
+  Future<void> _applyFortuneRewardConfig(FirebaseRemoteConfig remote) async {
+    const key = PSFortuneRewardConfig.remoteKey;
+    final config = PSFortuneRewardConfig.instance;
+    ValueSource? source;
+    int? remoteTaskNum;
+    try {
+      final value = remote.getValue(key);
+      source = value.source;
+      final configuredTaskNum = await config.applyRemote(value.asString());
+      if (source == ValueSource.valueRemote) {
+        remoteTaskNum = configuredTaskNum;
+      }
+    } catch (error) {
+      'app firebase remoteconfig $key error ${error.runtimeType}'.log();
+    }
+    debugPrint(
+      '[FortuneAds] Firebase $key '
+      'source=${source?.name ?? 'unavailable'} '
+      'remote_task_num=${remoteTaskNum ?? 'unavailable'} '
+      'effective_task_num=${config.taskNum}',
+    );
   }
 
   // 上报收入

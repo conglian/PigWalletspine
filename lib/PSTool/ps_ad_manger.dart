@@ -1,12 +1,14 @@
-import 'package:piggywalletspinearn/PSTool/PSLocale.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+
 import 'package:adjust_sdk/adjust.dart';
 import 'package:adjust_sdk/adjust_ad_revenue.dart';
 import 'package:cloudx_flutter/cloudx.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:piggywalletspinearn/PSDialog/PSDialog.dart';
+import 'package:piggywalletspinearn/PSTool/PSLocale.dart';
 import 'package:piggywalletspinearn/PSTool/ps_LocalProvider.dart';
 import 'package:piggywalletspinearn/PSTool/ps_init_sdk.dart';
 import 'package:thinkup_sdk/at_interstitial.dart';
@@ -72,7 +74,17 @@ class PSPigAdModel {
   }
 }
 
-class PSPigAds {
+class _AdShowRequest {
+  _AdShowRequest(this.context, this.placeId, this.onClosed);
+
+  final BuildContext context;
+  final String placeId;
+  final Function(bool) onClosed;
+  PSPigAdModel? ad;
+  DateTime? displayedAt;
+}
+
+class PSPigAds with WidgetsBindingObserver {
   static final PSPigAds _instance = PSPigAds._internal();
 
   factory PSPigAds() {
@@ -89,14 +101,19 @@ class PSPigAds {
 
   bool init_suc = false;
 
-  String? quizAdPlaceID;
+  static const _readinessTimeout = Duration(seconds: 10);
+  static const _displayTimeout = Duration(seconds: 30);
+  static const _closeTimeout = Duration(minutes: 2);
 
-  Function(bool)? onAdClosed;
+  _AdShowRequest? _activeShow;
+  Timer? _showWatchdog;
+  bool _inBackground = false;
+  final _timedOutUnits = <(String, String, String)>{};
+  String? get quizAdPlaceID => _activeShow?.placeId;
+  bool get is_showAd => someAdIsShowing();
+
   // 保存上次播放广告时间
   DateTime? _savedTime = DateTime.now();
-  // 保存上次播放到关闭广告时间
-  DateTime? _savedPlayAndCloseTime;
-
   DateTime int_start = DateTime.now();
 
   DateTime read_start = DateTime.now();
@@ -107,8 +124,6 @@ class PSPigAds {
   double _adRevenues = 0.0;
 
   List<PSPigAdModel> _ads = [];
-  // 是否显示广告中
-  late bool is_showAd = false;
   // 测试打开，上线关闭
   final bool skipAd = false;
 
@@ -116,7 +131,7 @@ class PSPigAds {
     _ads = [];
     "$runtimeType init ad json,remote value is $inputAd".log();
     try {
-      await setAdConfigData(inputAdModel: inputAd ?? psPigAdModel);
+      _PSPigAdModel = inputAd ?? psPigAdModel;
       _getCacheData();
 
       if (!_prepareRequest()) {
@@ -155,122 +170,113 @@ class PSPigAds {
   }
 
   void ps_showAd(
-      BuildContext context,
-      String placeID, {
-        required Function(bool) onCacheResponse,
-        required Function(bool) adDidClosed,
-        bool mustShow = false,
-        bool showDialog = true,
-      }) async {
+    BuildContext context,
+    String placeID, {
+    required Function(bool) onCacheResponse,
+    required Function(bool) adDidClosed,
+    bool mustShow = false,
+    bool showDialog = true,
+  }) async {
     if (skipAd) {
       await setTxProgress();
-      adDidClosed.call(true);
-      resetHandler();
+      adDidClosed(true);
       return;
     }
-    // 展示上限
+
+    final active = _activeShow;
+    if (active != null) {
+      "$runtimeType ad is showing,cancel this request".log();
+      // A repeat tap must not run the failure action of the dialog already showing an ad.
+      if (active.context != context || active.placeId != placeID) {
+        onCacheResponse(false);
+      }
+      return;
+    }
+
+    final request = _AdShowRequest(context, placeID, adDidClosed);
+    _activeShow = request;
     if (PSLocalProvider.instance.ps_ad_show_index >
-        PSFKManger().fkModel.behavior.ad_daily_show &&
+            PSFKManger().fkModel.behavior.ad_daily_show &&
         PSFKManger().fkModel.ui.behavior == 1) {
+      _releaseShow(request);
       context.tipShow(PSPopTipsToolDialog(adStatus: .adLimit));
-      onCacheResponse.call(false);
-      resetHandler();
+      onCacheResponse(false);
       return;
     }
-    // 风控
-    if (await PSFKManger().ps_checkAllStatus()) {
+
+    bool restricted;
+    try {
+      restricted = await PSFKManger().ps_checkAllStatus().timeout(
+        _readinessTimeout,
+      );
+    } catch (error) {
+      "$runtimeType ad eligibility check failed: $error".log();
+      _releaseShow(request);
+      if (context.mounted) onCacheResponse(false);
+      return;
+    }
+    if (!context.mounted || _inBackground) {
+      _releaseShow(request);
+      if (context.mounted) onCacheResponse(false);
+      return;
+    }
+    if (restricted) {
+      _releaseShow(request);
       '风控不发起广告显示'.log();
       PSDialogTool.toast(
         context,
         PSLocale.tr("Something went wrong, please try again later."),
       );
       ps_event_fire('ps_fk_un', {});
-      onCacheResponse.call(false);
-      resetHandler();
-      return;
-    }
-
-    if (someAdIsShowing()) {
-      "$runtimeType ad is showing,cancel this request".log();
-      return;
-    }
-    onAdClosed ??= adDidClosed;
-    quizAdPlaceID ??= placeID;
-    String adType = placeID.contains("rv") ? "rv" : "int";
-    bool defaultMode = _PSPigAdModel!.nskdh_switch;
-    "$runtimeType ad service request to show [$quizAdPlaceID], ad type is $adType, use mode #$defaultMode"
-        .log();
-    ps_event_fire('nskdh_ad_chance', {"ad_pos_id": placeID});
-
-    if (defaultMode == false) {
-      _showA(
-        adType,
-        placeID,
-        onCacheResponse,
-        context: context,
-        showDialog: showDialog,
-      );
-    } else {
-      _showB(
-        adType,
-        placeID,
-        onCacheResponse,
-        context: context,
-        showDialog: showDialog,
-      );
-    }
-  }
-
-  void _showA(
-      String adType,
-      String placeID,
-      Function(bool) onCacheResponse, {
-        BuildContext? context,
-        bool showDialog = true,
-      }) async {
-    final isInt = adType == "int";
-    final realType = isInt ? "interstitial" : "reward";
-
-    final showIndex = _findShowIndex(realType, false);
-
-    if (showIndex != -1) {
-      final ad = _ads[showIndex];
-
-      "$runtimeType prepare to show ad [A],type=$adType, id=${ad.ad_identifer}"
-          .log();
-
-      final showed = await _tryShowAd(ad, context, placeID);
-      if (showed) return;
-
-      // show 失败兜底
       onCacheResponse(false);
-      resetHandler();
-      ad.status = 0;
-      _requestAd(defaultIndex: [showIndex]);
       return;
-    } else {
-      if (context != null && showDialog == true) {
-        showfaildDiolog(context);
-      }
     }
 
-    "$runtimeType prepare to show ad [A],type=$adType but no caches find!!"
+    final type = placeID.contains("rv") ? "reward" : "interstitial";
+    final compare = _PSPigAdModel?.nskdh_switch ?? false;
+    ps_event_fire('nskdh_ad_chance', {"ad_pos_id": placeID});
+    final index = _findShowIndex(type, compare);
+    if (index == -1) {
+      _releaseShow(request);
+      _reportShowFailure(request, 'notPrepared');
+      if (showDialog) showfaildDiolog(context);
+      _requestAd(defaultIndex: _findNotRequestingAds(type));
+      onCacheResponse(false);
+      return;
+    }
+
+    final ad = _ads[index];
+    var failure = 'notPrepared';
+    var ready = false;
+    try {
+      ready = await _isAdReady(ad).timeout(_readinessTimeout);
+    } on TimeoutException {
+      failure = 'ad_readiness_timeout';
+    } catch (error) {
+      failure = 'ad_readiness_error';
+      "$runtimeType ad readiness check failed: $error".log();
+    }
+
+    // Remote config can replace the cached ads during the readiness check.
+    if (!context.mounted || _inBackground) {
+      _releaseShow(request);
+      if (context.mounted) onCacheResponse(false);
+      return;
+    }
+    if (!ready || !_ads.contains(ad)) {
+      _releaseShow(request);
+      _reloadAd(ad);
+      _reportShowFailure(request, failure);
+      onCacheResponse(false);
+      return;
+    }
+
+    request.ad = ad;
+    ad.status = 2;
+    _armShowWatchdog(request);
+    "$runtimeType show ad [$placeID], type=${ad.type}, id=${ad.ad_identifer}"
         .log();
-    ps_event_fire("nskdh_ad_impression_fail", {
-      "ad_pos_id": placeID,
-      "reason": 'notPrepared',
-    });
-
-    onCacheResponse(false);
-    resetHandler();
-
-    final notRequestingAd = _findNotRequestingAds(realType);
-    if (notRequestingAd.isNotEmpty) {
-      _requestAd(defaultIndex: notRequestingAd);
-      return;
-    }
-
-    "$runtimeType onCacheResponse is not ready!!! error $quizAdPlaceID".log();
+    unawaited(_dispatchShow(request, ad));
   }
 
   int _findShowIndex(String adType, bool compare) {
@@ -308,120 +314,141 @@ class PSPigAds {
     return result;
   }
 
-  Future<bool> _tryShowAd(
-      PSPigAdModel ad,
-      BuildContext? context,
-      String placeID,
-      ) async {
+  Future<bool> _isAdReady(PSPigAdModel ad) {
+    final id = ad.ad_identifer;
+    final rewarded = ad.type == "reward";
     if (ad.source == "cloudx") {
-      if (ad.type == "reward") {
-        final ready = await CloudX.isRewardedReady(adUnitId: ad.ad_identifer);
-        if (!ready) {
-          ps_event_fire("nskdh_ad_impression_fail", {
-            "ad_pos_id": placeID,
-            "reason": 'notPrepared',
-          });
-          return false;
-        }
-        is_showAd = true;
-        CloudX.showRewarded(adUnitId: ad.ad_identifer);
-      } else {
-        final ready = await CloudX.isInterstitialReady(
-          adUnitId: ad.ad_identifer,
-        );
-        if (!ready) {
-          ps_event_fire("nskdh_ad_impression_fail", {
-            "ad_pos_id": placeID,
-            "reason": 'notPrepared',
-          });
-          return false;
-        }
-        is_showAd = true;
-        CloudX.showInterstitial(adUnitId: ad.ad_identifer);
-      }
-    } else if (ad.type == "reward") {
-      final ready = await ATRewardedManager.rewardedVideoReady(
-        placementID: ad.ad_identifer,
-      );
-      if (!ready) {
-        ps_event_fire("nskdh_ad_impression_fail", {
-          "ad_pos_id": placeID,
-          "reason": 'notPrepared',
-        });
-        return false;
-      }
-      is_showAd = true;
-      ATRewardedManager.showRewardedVideo(placementID: ad.ad_identifer);
-    } else {
-      final ready = await ATInterstitialManager.hasInterstitialAdReady(
-        placementID: ad.ad_identifer,
-      );
-      if (!ready) {
-        ps_event_fire("nskdh_ad_impression_fail", {
-          "ad_pos_id": placeID,
-          "reason": 'notPrepared',
-        });
-        return false;
-      }
-      is_showAd = true;
-      ATInterstitialManager.showInterstitialAd(placementID: ad.ad_identifer);
+      return rewarded
+          ? CloudX.isRewardedReady(adUnitId: id)
+          : CloudX.isInterstitialReady(adUnitId: id);
     }
+    return rewarded
+        ? ATRewardedManager.rewardedVideoReady(placementID: id)
+        : ATInterstitialManager.hasInterstitialAdReady(placementID: id);
+  }
 
-    ad.status = 2;
+  Future<void> _dispatchShow(_AdShowRequest request, PSPigAdModel ad) async {
+    final id = ad.ad_identifer;
+    final rewarded = ad.type == "reward";
+    try {
+      if (ad.source == "cloudx") {
+        if (rewarded) {
+          CloudX.showRewarded(adUnitId: id);
+        } else {
+          CloudX.showInterstitial(adUnitId: id);
+        }
+      } else if (rewarded) {
+        await ATRewardedManager.showRewardedVideo(placementID: id);
+      } else {
+        await ATInterstitialManager.showInterstitialAd(placementID: id);
+      }
+    } catch (error) {
+      "$runtimeType SDK show dispatch failed: $error".log();
+      _finishShow(request, failure: 'ad_show_dispatch_error');
+    }
+  }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive) {
+      if (!_inBackground) return;
+      _inBackground = false;
+      final request = _activeShow;
+      if (request != null && request.ad != null) _armShowWatchdog(request);
+    } else if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _inBackground = true;
+      _showWatchdog?.cancel();
+    }
+  }
+
+  void _armShowWatchdog(_AdShowRequest request) {
+    _showWatchdog?.cancel();
+    if (_inBackground) return;
+    final ad = request.ad!;
+    final hasDisplayed = request.displayedAt != null;
+    _showWatchdog = Timer(hasDisplayed ? _closeTimeout : _displayTimeout, () {
+      if (!identical(_activeShow, request)) return;
+      _timedOutUnits.add((ad.ad_identifer, ad.source, ad.type));
+      _finishShow(
+        request,
+        failure: hasDisplayed ? 'ad_close_timeout' : 'ad_display_timeout',
+      );
+    });
+  }
+
+  bool _releaseShow(_AdShowRequest request) {
+    if (!identical(_activeShow, request)) return false;
+    _showWatchdog?.cancel();
+    _showWatchdog = null;
+    _activeShow = null;
     return true;
   }
 
-  void _showB(
-      String adType,
-      String placeID,
-      Function(bool) onCacheResponse, {
-        BuildContext? context,
-        bool showDialog = false,
-      }) async {
-    final isInt = adType == "int";
-    final realType = isInt ? "interstitial" : "reward";
-
-    final showIndex = _findShowIndex(realType, true);
-
-    if (showIndex != -1) {
-      final ad = _ads[showIndex];
-
-      "$runtimeType prepare to show ad [B],type=$adType, id=${ad.ad_identifer}"
-          .log();
-
-      final showed = await _tryShowAd(ad, context, placeID);
-      if (showed) return;
-
-      // show 失败兜底
-      onCacheResponse(false);
-      resetHandler();
-      ad.status = 0;
-      _requestAd(defaultIndex: [showIndex]);
-      return;
-    } else {
-      if (context != null && showDialog == true) {
-        showfaildDiolog(context);
-      }
-    }
-
-    "$runtimeType prepare to show ad [B],type=$adType but no caches find!!"
-        .log();
+  void _reportShowFailure(_AdShowRequest request, String reason) {
     ps_event_fire("nskdh_ad_impression_fail", {
-      "ad_pos_id": placeID,
-      "reason": 'notPrepared',
+      "ad_pos_id": request.placeId,
+      "reason": reason,
+      if (request.ad case final ad?) "ad_code_id": ad.ad_identifer,
     });
+  }
 
-    onCacheResponse(false);
-    resetHandler();
-
-    final notRequestingAd = _findNotRequestingAds(realType);
-    if (notRequestingAd.isNotEmpty) {
-      _requestAd(defaultIndex: notRequestingAd);
-      return;
+  void _finishShow(_AdShowRequest request, {String? failure}) {
+    if (!_releaseShow(request)) return;
+    final ad = request.ad!;
+    if (failure == null) {
+      final closedAt = DateTime.now();
+      _savedTime = closedAt;
+      ps_event_fire("nskdh_ad_imp_close", {
+        "ad_pos_id": request.placeId,
+        "msg": "impsus",
+        "ad_format": ad.getTypeToServer(),
+        "ad_code_id": ad.ad_identifer,
+      });
+      if (ad.type == "reward") {
+        unawaited(
+          _recordRewardClose(closedAt.difference(request.displayedAt!)),
+        );
+      }
+    } else {
+      _reportShowFailure(request, failure);
     }
+    _reloadAd(ad);
+    if (request.context.mounted) request.onClosed(failure == null);
+  }
 
-    "$runtimeType onCacheResponse is not ready!!! error $quizAdPlaceID".log();
+  void _reloadAd(PSPigAdModel ad) {
+    final index = _ads.indexWhere(
+      (item) =>
+          item.ad_identifer == ad.ad_identifer &&
+          item.source == ad.source &&
+          item.type == ad.type,
+    );
+    if (index == -1) return;
+    _ads[index].status = 0;
+    _requestAd(defaultIndex: [index]);
+  }
+
+  _AdShowRequest? _matchingShow(String adId, String source, String type) {
+    final request = _activeShow;
+    final ad = request?.ad;
+    if (ad == null ||
+        ad.ad_identifer != adId ||
+        ad.source != source ||
+        ad.type != type) {
+      return null;
+    }
+    return request;
+  }
+
+  _AdShowRequest? _acceptDisplay(String adId, String source, String type) {
+    final request = _matchingShow(adId, source, type);
+    if (request == null || request.displayedAt != null) return null;
+    request.displayedAt = DateTime.now();
+    _armShowWatchdog(request);
+    return request;
   }
 
   void adImpression(Map extMap) async {
@@ -474,6 +501,7 @@ class PSPigAds {
   showfaildDiolog(BuildContext context) async {
     // 无网络
     bool isConnected = await NetworkUtils.isConnected();
+    if (!context.mounted) return;
     if (isConnected) {
       print("有网加载失败");
       context.tipShow(PSPopTipsToolDialog(adStatus: .adLoadfaild));
@@ -524,16 +552,13 @@ class PSPigAds {
 }
 
 extension AdServiceExtension on PSPigAds {
-  Future<void> setAdConfigData({PSAdModel? inputAdModel}) async {
-    _PSPigAdModel = inputAdModel;
-  }
-
   void _requestAd({List<int>? defaultIndex}) async {
     for (int i = 0; i < _ads.length; i++) {
       if (defaultIndex != null && !defaultIndex.contains(i)) {
         continue;
       }
       PSPigAdModel ad = _ads[i];
+      if (_matchingShow(ad.ad_identifer, ad.source, ad.type) != null) continue;
       int status = ad.status;
       String type = ad.type;
       String source = ad.source;
@@ -600,6 +625,12 @@ extension AdServiceExtension on PSPigAds {
     _toponRvListener();
     _cloudxIntListener();
     _cloudxRvListener();
+    final binding = WidgetsBinding.instance;
+    final lifecycle = binding.lifecycleState;
+    _inBackground =
+        lifecycle == AppLifecycleState.hidden ||
+        lifecycle == AppLifecycleState.paused;
+    binding.addObserver(this);
     _pigAdDelegateCreated = true;
   }
 
@@ -621,18 +652,17 @@ extension AdServiceExtension on PSPigAds {
           break;
       // interstitial play fail, some AD platforms have this callback.
         case InterstitialStatus.interstitialDidFailToPlayVideo:
-          _adDidDisplayedError(value.placementID, value.requestMessage);
+        case InterstitialStatus.interstitialFailedToShow:
+          _adDidDisplayedError(
+            value.placementID,
+            'topon',
+            'interstitial',
+            value.requestMessage,
+          );
           break;
       // interstitial show succeed
         case InterstitialStatus.interstitialDidShowSucceed:
-          adImpression(value.extraMap);
-          _adDidDisplayed(
-            adID: value.placementID,
-            ad_network: value.extraMap['network_name'],
-          );
-          break;
-      // interstitial show fail
-        case InterstitialStatus.interstitialFailedToShow:
+          _toponDisplayed(value.placementID, 'interstitial', value.extraMap);
           break;
       // interstitial clicked
         case InterstitialStatus.interstitialAdDidClick:
@@ -643,7 +673,7 @@ extension AdServiceExtension on PSPigAds {
           break;
       // interstitial closed
         case InterstitialStatus.interstitialAdDidClose:
-          _adDidHidden(adId: value.placementID);
+          _adDidHidden(value.placementID, 'topon', 'interstitial');
           break;
 
         case InterstitialStatus.interstitialUnknown:
@@ -678,19 +708,19 @@ extension AdServiceExtension on PSPigAds {
           break;
       // ad video start play
         case RewardedStatus.rewardedVideoDidStartPlaying:
-          adImpression(value.extraMap);
-          _adDidDisplayed(
-            adID: value.placementID,
-            ad_network: value.extraMap['network_name'],
-          );
-          setTxProgress();
+          _toponDisplayed(value.placementID, 'reward', value.extraMap);
           break;
       // ad video start end
         case RewardedStatus.rewardedVideoDidEndPlaying:
           break;
       // ad video fail to play
         case RewardedStatus.rewardedVideoDidFailToPlay:
-          _adDidDisplayedError(value.placementID, value.requestMessage);
+          _adDidDisplayedError(
+            value.placementID,
+            'topon',
+            'reward',
+            value.requestMessage,
+          );
           break;
       // The rewarded is successful, it is recommended to issue the reward in this callback
         case RewardedStatus.rewardedVideoDidRewardSuccess:
@@ -703,7 +733,7 @@ extension AdServiceExtension on PSPigAds {
         case RewardedStatus.rewardedVideoDidDeepLink:
           break;
         case RewardedStatus.rewardedVideoDidClose:
-          _adDidHidden(adId: value.placementID);
+          _adDidHidden(value.placementID, 'topon', 'reward');
           break;
         case RewardedStatus.rewardedVideoDidAgainStartPlaying:
           break;
@@ -748,14 +778,18 @@ extension AdServiceExtension on PSPigAds {
           _adDidLoadFailed(adUnitId, error.message, 'cloudx');
         },
         onAdDisplayed: (ad) {
-          adImpressionClondx(ad);
-          _adDidDisplayed(adID: ad.adUnitId, ad_network: ad.networkName);
+          _cloudxDisplayed(ad, 'interstitial');
         },
         onAdDisplayFailed: (ad, error) {
-          _adDidDisplayedError(ad.adUnitId, error.message);
+          _adDidDisplayedError(
+            ad.adUnitId,
+            'cloudx',
+            'interstitial',
+            error.message,
+          );
         },
         onAdHidden: (ad) {
-          _adDidHidden(adId: ad.adUnitId);
+          _adDidHidden(ad.adUnitId, 'cloudx', 'interstitial');
         },
         onAdClicked: (ad) {},
         onAdRevenuePaid: (ad) {},
@@ -773,15 +807,13 @@ extension AdServiceExtension on PSPigAds {
           _adDidLoadFailed(adUnitId, error.message, 'cloudx');
         },
         onAdDisplayed: (ad) {
-          adImpressionClondx(ad);
-          _adDidDisplayed(adID: ad.adUnitId, ad_network: ad.networkName);
-          setTxProgress();
+          _cloudxDisplayed(ad, 'reward');
         },
         onAdDisplayFailed: (ad, error) {
-          _adDidDisplayedError(ad.adUnitId, error.message);
+          _adDidDisplayedError(ad.adUnitId, 'cloudx', 'reward', error.message);
         },
         onAdHidden: (ad) {
-          _adDidHidden(adId: ad.adUnitId);
+          _adDidHidden(ad.adUnitId, 'cloudx', 'reward');
         },
         onAdClicked: (ad) {},
         onAdRevenuePaid: (ad) {},
@@ -886,23 +918,25 @@ extension AdServiceExtension on PSPigAds {
     });
   }
 
-  Future<void> _adDidDisplayed({
-    required String adID,
-    required String ad_network,
-  }) async {
-    // if (PSLocalProvider.instance.ps_bg_music){
-    //   PSAudioUtils().pauseBGM();
-    // }
-    int index = _ads.indexWhere((test) => test.ad_identifer == adID);
-    if (index == -1) {
-      "$runtimeType ad did display but cant find in ads data from id = $adID"
-          .log();
-      ps_event_fire('nskdh_ad_show_suc_not_impression', {});
-      return;
-    }
-    _ads[index].status = 2;
+  void _toponDisplayed(String adId, String type, Map extraMap) {
+    final request = _acceptDisplay(adId, 'topon', type);
+    if (request == null) return;
+    adImpression(extraMap);
+    _adDidDisplayed(request);
+    if (type == 'reward') setTxProgress();
+  }
 
-    _savedPlayAndCloseTime = DateTime.now();
+  void _cloudxDisplayed(CloudXAd ad, String type) {
+    final request = _acceptDisplay(ad.adUnitId, 'cloudx', type);
+    if (request == null) return;
+    adImpressionClondx(ad);
+    _adDidDisplayed(request);
+    if (type == 'reward') setTxProgress();
+  }
+
+  Future<void> _adDidDisplayed(_AdShowRequest request) async {
+    final ad = request.ad!;
+    final previousClose = _savedTime;
     await PSLocalProvider.instance.updateint(
       PSLocalProvider.instance.ps_ad_show_indexName,
       PSLocalProvider.instance.ps_ad_show_index + 1,
@@ -917,15 +951,15 @@ extension AdServiceExtension on PSPigAds {
       PSLocalProvider.instance.ps_ad_show_number + 1,
     );
 
-    if (_ads[index].getTypeToServer() == "rv") {
+    if (ad.type == "reward") {
       await PSLocalProvider.instance.updateint(
         PSLocalProvider.instance.ps_ad_reawrd_all_numberName,
         PSLocalProvider.instance.ps_ad_reawrd_all_number + 1,
       );
       // 判断两次播放间隔小于30s
-      int secondsDiff = DateTime.now().difference(_savedTime!).inSeconds;
-      if (secondsDiff < PSFKManger().fkModel.behavior.ad_short_show.duration &&
-          _savedTime != null) {
+      if (previousClose != null &&
+          request.displayedAt!.difference(previousClose).inSeconds <
+              PSFKManger().fkModel.behavior.ad_short_show.duration) {
         // 添加次数
         await PSLocalProvider.instance.updateint(
           PSLocalProvider.instance.ps_ad_short_show_numberName,
@@ -947,7 +981,7 @@ extension AdServiceExtension on PSPigAds {
       }
     }
 
-    "$runtimeType ad did display success [${_ads[index].source}] type = ${_ads[index].type} id = ${_ads[index].ad_identifer}"
+    "$runtimeType ad did display success [${ad.source}] type = ${ad.type} id = ${ad.ad_identifer}"
         .log();
 
     adShowed();
@@ -1022,79 +1056,48 @@ extension AdServiceExtension on PSPigAds {
     ;
   }
 
-  Future<void> _adDidHidden({required String adId}) async {
-    // if (PSLocalProvider.instance.ps_bg_music){
-    //   PSAudioUtils().playBGM();
-    // }
-    is_showAd = false;
-    // 保存上次关闭广告时间仅限激励
-    _savedTime = DateTime.now();
-    int index = _ads.indexWhere((test) => test.ad_identifer == adId);
-    if (index == -1) {
-      "$runtimeType ad did hidden but cant find in ads data from id = $adId"
-          .log();
-      return;
-    }
-    "$runtimeType ad did hidden success id = $adId".log();
-    _ads[index].status = 0;
-    ps_event_fire("nskdh_ad_imp_close", {
-      "ad_pos_id": quizAdPlaceID ?? "none",
-      "msg": "impsus",
-      "ad_format": _ads[index].getTypeToServer(),
-      "ad_code_id": _ads[index].ad_identifer,
-    });
-
-    if (_ads[index].getTypeToServer() == "rv") {
-      // 判断播发到关闭播放间隔小于20s
-      int secondsDiff = DateTime.now()
-          .difference(_savedPlayAndCloseTime!)
-          .inSeconds;
-      if (secondsDiff < PSFKManger().fkModel.behavior.ad_short_close.duration &&
-          _savedPlayAndCloseTime != null) {
-        // 添加次数
-        await PSLocalProvider.instance.updateint(
-          PSLocalProvider.instance.ps_ad_short_close_numberName,
-          PSLocalProvider.instance.ps_ad_short_close_number + 1,
-        );
-        // 大于等于次数被风控
-        if (PSFKManger().fkModel.behavior.ad_short_close.value <=
-            PSLocalProvider.instance.ps_ad_short_close_number) {
-          ps_event_fire('risk_chance', {'risk_from': 'ad_short_close'});
-          await PSLocalProvider.instance.updateBool(
-            PSLocalProvider.instance.ps_fk_ad_short_closeName,
-            true,
-          );
-        }
-      }
-    }
-
-    onAdClosed?.call(true);
-    resetHandler();
-
-    _requestAd(defaultIndex: [index]);
+  void _adDidHidden(String adId, String source, String type) {
+    final request = _matchingShow(adId, source, type);
+    final hadTimeout = _timedOutUnits.remove((adId, source, type));
+    if (request == null) return;
+    // A late close can reach the same unit before a retried ad starts.
+    if (hadTimeout && request.displayedAt == null) return;
+    _finishShow(
+      request,
+      failure: request.displayedAt == null ? 'ad_closed_before_display' : null,
+    );
   }
 
-  Future<void> _adDidDisplayedError(String adID, String errorString) async {
-    int index = _ads.indexWhere((test) => test.ad_identifer == adID);
-
-    if (index == -1) {
-      "$runtimeType ad did display error but cant find in ads data from id = $adID"
-          .log();
-      return;
+  Future<void> _recordRewardClose(Duration playbackDuration) async {
+    final policy = PSFKManger().fkModel.behavior.ad_short_close;
+    if (playbackDuration.inSeconds >= policy.duration) return;
+    try {
+      final provider = PSLocalProvider.instance;
+      await provider.updateint(
+        provider.ps_ad_short_close_numberName,
+        provider.ps_ad_short_close_number + 1,
+      );
+      if (policy.value <= provider.ps_ad_short_close_number) {
+        ps_event_fire('risk_chance', {'risk_from': 'ad_short_close'});
+        await provider.updateBool(provider.ps_fk_ad_short_closeName, true);
+      }
+    } catch (error) {
+      "$runtimeType could not record reward ad close: $error".log();
     }
-    _ads[index].status = 0;
-    "$runtimeType ad did display error [${_ads[index].source}] type = ${_ads[index].type} id = ${_ads[index].ad_identifer}"
-        .log();
+  }
 
-    ps_event_fire("nskdh_ad_impression_fail", {
-      "ad_pos_id": quizAdPlaceID ?? "",
-      "reason": errorString,
-    });
-
-    onAdClosed?.call(false);
-    resetHandler();
-
-    _requestAd(defaultIndex: [index]);
+  void _adDidDisplayedError(
+    String adId,
+    String source,
+    String type,
+    String reason,
+  ) {
+    final request = _matchingShow(adId, source, type);
+    if (request == null) return;
+    _finishShow(
+      request,
+      failure: reason.isEmpty ? 'ad_display_failed' : reason,
+    );
   }
 
   bool findTag(List<PSAdModellist> data, String adID) {
@@ -1108,18 +1111,7 @@ extension AdServiceExtension on PSPigAds {
     return finded;
   }
 
-  void resetHandler() {
-    if (onAdClosed != null) {
-      onAdClosed = null;
-    }
-    if (quizAdPlaceID != null) {
-      quizAdPlaceID = null;
-    }
-  }
-
-  bool someAdIsShowing() {
-    return _ads.any((e) => e.status == 2);
-  }
+  bool someAdIsShowing() => _activeShow != null;
 }
 
 class NetworkUtils {

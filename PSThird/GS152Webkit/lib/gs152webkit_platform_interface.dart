@@ -28,8 +28,8 @@ abstract class Gs152webkitPlatform extends PlatformInterface {
   }
 
 
-  /// 打开浏览器 / intent:// 链接
-  Future<void> openBrowser(String url) {
+  /// 打开浏览器或 intent:// 链接。系统接受启动请求时返回 true。
+  Future<bool> openBrowser(String url) {
     throw UnimplementedError('openBrowser() has not been implemented.');
   }
 }

@@ -1,10 +1,12 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
     id ("com.google.gms.google-services")
-    id("com.google.firebase.crashlytics") version "3.0.6" apply false
+    id("com.google.firebase.crashlytics") version "3.0.6"
 }
 
 android {
@@ -12,15 +14,18 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "28.1.13356709"
 
+    val releaseAdjustDeepLinkScheme = "piggywalletspinfunpro"
+    val debugAdjustDeepLinkScheme = "piggywalletspinfunprodebug"
+
+    buildFeatures {
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
         // 启用核心库脱糖
         isCoreLibraryDesugaringEnabled = true
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"  // 明确指定JVM目标版本为17
     }
 
     defaultConfig {
@@ -34,11 +39,13 @@ android {
         versionName = flutter.versionName
         minSdkVersion(27)
         targetSdkVersion(36)
+        manifestPlaceholders["adjustDeepLinkScheme"] = releaseAdjustDeepLinkScheme
+        buildConfigField("String", "ADJUST_DEEP_LINK_SCHEME", "\"$releaseAdjustDeepLinkScheme\"")
     }
 
     signingConfigs {
         create("release") {
-            storeFile = file("/Users/aurastack/PigWalletspine/pigwalletssigns.jks")
+            storeFile = file("/Users/testbird-lc/Documents/PigWalletspine-1.0.5GP/pigwalletssigns.jks")
             storePassword = "123456"
             keyAlias = "pigwalletssigns"
             keyPassword = "123456"
@@ -46,15 +53,31 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            manifestPlaceholders["adjustDeepLinkScheme"] = debugAdjustDeepLinkScheme
+            buildConfigField("String", "ADJUST_DEEP_LINK_SCHEME", "\"$debugAdjustDeepLinkScheme\"")
+        }
+
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
+            optimization.keepRules {
+                // This version's consumer rules write a mapping into Gradle's transform cache.
+                ignoreFrom("com.chartboost:chartboost-mediation-sdk:5.3.0")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
+                "proguard-chartboost-mediation-5.3.0.pro"
             )
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 

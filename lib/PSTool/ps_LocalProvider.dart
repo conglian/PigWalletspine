@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +24,23 @@ class PSLocalProvider extends ChangeNotifier {
 
   // 3. 提供全局访问点
   static PSLocalProvider get instance => _instance;
+
+  static const cashRewardBannerSeenKey = 'ps_cash_reward_banner_seen';
+  static const _fortuneRewardKeyPrefix = 'ps_fortune_stage_reward.';
+  static const _fortuneFirstDayKey = 'ps_fortune_first_local_day';
+
+  Future<void>? _fortuneRewardWrites;
+  double _fortuneCash = 0;
+  double _fortuneProgress = 0;
+  int _fortuneFirstDay = 0;
+
+  bool isFortuneFirstDay([DateTime? now]) =>
+      _fortuneFirstDay == _localDayKey(now ?? DateTime.now());
+
+  static int _localDayKey(DateTime time) {
+    final date = time.toLocal();
+    return date.year * 10000 + date.month * 100 + date.day;
+  }
 
   // SJTXModel txEntity = SJTXModel();
 
@@ -336,6 +354,7 @@ class PSLocalProvider extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    final openedAt = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
     // 从本地读取值（key自定义，需与存储时一致）
     // ps_tx_probability_index = prefs.getInt('ps_tx_probability_index') ?? 0;
@@ -349,7 +368,12 @@ class PSLocalProvider extends ChangeNotifier {
     ps_tx_quiz_index = prefs.getInt('ps_tx_quiz_index') ?? 0;
     ps_wheel_number = prefs.getInt('ps_wheel_number') ?? 0;
     ps_pig_level = prefs.getInt('ps_pig_level') ?? 0;
-    ps_pig_level_index = prefs.getDouble('ps_pig_level_index') ?? 0.0;
+    final fortuneRewards = _readFortuneRewards(prefs);
+    _fortuneCash = fortuneRewards.cash;
+    _fortuneProgress = fortuneRewards.progress;
+    ps_pig_level_index =
+        (prefs.getDouble('ps_pig_level_index') ?? 0.0) +
+        _fortuneProgress;
     add_olduser_point = prefs.getDouble('add_olduser_point') ?? 0.03;
     ps_tx_card_index = prefs.getInt('ps_tx_card_index') ?? 0;
     ps_tx_wheel_index = prefs.getInt('ps_tx_wheel_index') ?? 0;
@@ -389,6 +413,16 @@ class PSLocalProvider extends ChangeNotifier {
     ps_good_review_status = prefs.getBool('ps_good_review_status') ?? false;
     ps_open_tx = prefs.getBool('ps_open_tx') ?? false;
     ps_install_status = prefs.getBool('ps_install_status') ?? false;
+    final savedFortuneFirstDay = prefs.getInt(_fortuneFirstDayKey);
+    // 旧安装只保存了最近一次打开日期，不能把升级当天当作首日。
+    _fortuneFirstDay =
+        savedFortuneFirstDay ??
+        (ps_install_status || prefs.containsKey('ps_day_date')
+            ? 0
+            : _localDayKey(openedAt));
+    if (savedFortuneFirstDay == null) {
+      await prefs.setInt(_fortuneFirstDayKey, _fortuneFirstDay);
+    }
     ps_show_box = prefs.getBool('ps_show_box') ?? false;
     ps_afSwitch = prefs.getBool('ps_afSwitch') ?? true;
     ps_set_root = prefs.getBool('ps_set_root') ?? false;
@@ -425,8 +459,9 @@ class PSLocalProvider extends ChangeNotifier {
     ps_tx_ing_status = prefs.getBool('ps_tx_ing_status') ?? false;
     ps_ad_reawrd_all_number = prefs.getInt('ps_ad_reawrd_all_number') ?? 0;
     ps_ad_all_number = prefs.getInt('ps_ad_all_number') ?? 0;
-    ps_dolas_number = prefs.getDouble('ps_dolas_number') ?? 0.00;
-    ps_dolas_old_number = prefs.getDouble('ps_dolas_old_number') ?? 0.0;
+    ps_dolas_number = (prefs.getDouble('ps_dolas_number') ?? 0.0) + _fortuneCash;
+    ps_dolas_old_number =
+        (prefs.getDouble('ps_dolas_old_number') ?? 0.0) + _fortuneCash;
     ps_ad_show_index = prefs.getInt('ps_ad_show_index') ?? 0;
     ps_Level_number = prefs.getInt('ps_Level_number') ?? 1;
     ps_Level_inedx = prefs.getInt('ps_Level_inedx') ?? 1;
@@ -464,6 +499,115 @@ class PSLocalProvider extends ChangeNotifier {
     notifyListeners(); // 加载完成后通知UI更新
   }
 
+  /// 记录美元奖励弹窗已出现。转盘和答题从第二次起允许展示横幅。
+  Future<bool> recordCashRewardDialogShown() async {
+    final prefs = await SharedPreferences.getInstance();
+    final previouslyShown = prefs.getBool(cashRewardBannerSeenKey) ?? false;
+    if (!previouslyShown) {
+      await prefs.setBool(cashRewardBannerSeenKey, true);
+    }
+    return previouslyShown;
+  }
+
+  // 美元累计计入余额，钻石和金币只计入各自阶段的进度。
+  ({double cash, double progress}) _readFortuneRewards(SharedPreferences prefs) {
+    var cash = 0.0;
+    var progress = 0.0;
+    for (final key in prefs.getKeys()) {
+      if (!key.startsWith(_fortuneRewardKeyPrefix)) continue;
+      final encoded = prefs.get(key);
+      if (encoded is! String) continue;
+      try {
+        if (jsonDecode(encoded) case [int stage, num amount]
+            when amount.isFinite && amount > 0) {
+          if (stage == 0) {
+            cash += amount;
+          } else if (stage == ps_pig_level) {
+            progress += amount;
+          }
+        }
+      } on FormatException {
+        continue;
+      }
+    }
+    return (cash: cash, progress: progress);
+  }
+
+  static String _fortuneRewardKey(String taskId) =>
+      '$_fortuneRewardKeyPrefix${base64Url.encode(utf8.encode(taskId))}';
+
+  Future<bool> hasCreditedFortuneReward(String taskId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.containsKey(_fortuneRewardKey(taskId));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 串行写入奖励，以奖励 ID 为键同时保存阶段和余额增量。
+  Future<bool> creditFortuneReward({
+    required String taskId,
+    required int stage,
+    required double amount,
+    bool allowPreviousStage = false,
+  }) async {
+    if (taskId.trim().isEmpty ||
+        stage < 0 ||
+        stage > 2 ||
+        !amount.isFinite ||
+        amount <= 0) {
+      return false;
+    }
+    final previous = _fortuneRewardWrites;
+    final pending = Completer<void>();
+    _fortuneRewardWrites = pending.future;
+    var saved = false;
+    try {
+      if (previous != null) await previous;
+      final prefs = await SharedPreferences.getInstance();
+      final key = _fortuneRewardKey(taskId);
+      final currentStage = prefs.getInt(ps_pig_levelName) ?? 0;
+      if (prefs.containsKey(key) ||
+          (currentStage != stage &&
+              (!allowPreviousStage || stage > currentStage))) {
+        return false;
+      }
+
+      final isCash = stage == 0;
+      final firstCash = isCash && ps_dolas_number <= 0;
+      try {
+        saved = await prefs.setString(key, jsonEncode([stage, amount]));
+      } finally {
+        if (!saved) {
+          await prefs.reload();
+          await init();
+        }
+      }
+      if (!saved) return false;
+
+      if (firstCash) await updateBool(ps_first_show_cashName, true);
+      await init();
+      if (!isCash && ps_pig_level != stage) return true;
+      if (isCash) {
+        PSPigDolasUpdateNotificationService.sendToQuizProgressNotification(0);
+      }
+      await _finishBalanceUpdate(
+        isCash ? ps_dolas_numberName : ps_pig_level_indexName,
+        isCash ? ps_dolas_number : ps_pig_level_index,
+        saved,
+      );
+    } catch (error) {
+      'Could not update Fortune reward balance: ${error.runtimeType}'.log();
+    } finally {
+      pending.complete();
+      if (identical(_fortuneRewardWrites, pending.future)) {
+        _fortuneRewardWrites = null;
+      }
+    }
+    return saved;
+  }
+
   // 通用bool
   Future<bool> updateBool(String key, bool value) async {
     final prefs = await SharedPreferences.getInstance();
@@ -482,20 +626,38 @@ class PSLocalProvider extends ChangeNotifier {
 
   // 通用double
   Future<bool> updatedouble(String key, double value) async {
+    // Progress callers include every reward already visible in the provider.
+    final fortuneProgressAtCall = _fortuneProgress;
     final prefs = await SharedPreferences.getInstance();
-    if (key == PSLocalProvider.instance.ps_dolas_numberName &&
-        ps_dolas_number <= 0) {
+    final isCash = key == ps_dolas_numberName;
+    final isProgress = key == ps_pig_level_indexName;
+    if (isCash && ps_dolas_number <= 0) {
       await updateBool(ps_first_show_cashName, true);
     }
-    if (key == PSLocalProvider.instance.ps_dolas_numberName && value > 0) {
+    if (isCash && value > 0) {
       PSPigDolasUpdateNotificationService.sendToQuizProgressNotification(0);
-      await updatedouble(ps_dolas_old_numberName, ps_dolas_old_number + value);
+      await updatedouble(
+        ps_dolas_old_numberName,
+        (prefs.getDouble(ps_dolas_old_numberName) ?? 0.0) + value,
+      );
     }
-    if (key == PSLocalProvider.instance.ps_dolas_numberName) {
-      value += ps_dolas_number;
+    if (isCash) {
+      value += prefs.getDouble(ps_dolas_numberName) ?? 0.0;
+    } else if (isProgress) {
+      value -= fortuneProgressAtCall;
     }
     final result = await prefs.setDouble(key, value);
+    final fortuneCredit = isCash
+        ? _fortuneCash
+        : isProgress
+        ? _fortuneProgress
+        : 0;
+    final effectiveValue = value + fortuneCredit;
+    await _finishBalanceUpdate(key, effectiveValue, result);
+    return result;
+  }
 
+  Future<void> _finishBalanceUpdate(String key, double value, bool result) async {
     if (key == PSLocalProvider.instance.ps_pig_level_indexName) {
       PSPigCashNotificationService.sendToQuizProgressNotification(0);
       PSPigDolasUpdateNotificationService.sendToQuizProgressNotification(0);
@@ -508,7 +670,7 @@ class PSLocalProvider extends ChangeNotifier {
       await updateint(ps_tx_quiz_indexName, 0);
       await updateint(ps_tx_quiz_indexName, 0);
       await updateint(ps_tx_bubble_indexName, 0);
-      if (homeKey.currentState!.mounted){
+      if (homeKey.currentState?.mounted ?? false){
         // 到达100升级钻石猪
         homeKey.currentState!.context.tipShow(PSTXRankDialog());
       }
@@ -519,9 +681,9 @@ class PSLocalProvider extends ChangeNotifier {
       // 升级逻辑 + 1
       if (key == PSLocalProvider.instance.ps_dolas_numberName && value >= PSNumberHelpers().intModel!.eqRange.first && ps_pig_level == 0){
         await updateint(ps_pig_levelName, ps_pig_level + 1);
-        await updatedouble(ps_pig_level_indexName, 0);
+        await updatedouble(ps_pig_level_indexName, _fortuneProgress);
         PSPigCashNotificationService.sendToQuizProgressNotification(0);
-        if (homeKey.currentState!.mounted){
+        if (homeKey.currentState?.mounted ?? false){
           // 到达100升级钻石猪
           homeKey.currentState!.context.tipShow(PSdolls100Dialog());
         }
@@ -529,9 +691,9 @@ class PSLocalProvider extends ChangeNotifier {
       // +2
       if (key == PSLocalProvider.instance.ps_pig_level_indexName && value >= 20 && ps_pig_level == 1){
         await updateint(ps_pig_levelName, ps_pig_level + 1);
-        await updatedouble(ps_pig_level_indexName, 0);
+        await updatedouble(ps_pig_level_indexName, _fortuneProgress);
         PSPigCashNotificationService.sendToQuizProgressNotification(0);
-        if (homeKey.currentState!.mounted){
+        if (homeKey.currentState?.mounted ?? false){
           // 到达2升级金猪
           homeKey.currentState!.context.tipShow(PSGuide4Dialog());
         }
@@ -549,7 +711,6 @@ class PSLocalProvider extends ChangeNotifier {
     if (result && key == ps_dolas_numberName) {
       PSNoticeHelp().startSJForegroundService();
     }
-    return result;
   }
 
   // 通用String

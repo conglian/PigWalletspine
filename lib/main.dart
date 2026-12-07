@@ -16,10 +16,13 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'PSBase/PSLuanch.dart';
 import 'PSTool/AESHelper.dart';
 import 'PSTool/PSFKManger.dart';
+import 'PSTool/PSFortuneAds.dart';
 import 'PSTool/PSNumberHelpers.dart';
 import 'PSTool/PSRankData.dart';
 import 'PSTool/ps_LocalProvider.dart';
 import 'PSTool/ps_extension_help.dart';
+import 'PSTool/ps_fortune_landing.dart';
+import 'PSTool/ps_fortune_reward_config.dart';
 import 'PSTool/ps_init_sdk.dart';
 
 final trigger = PSThresholdTrigger();
@@ -42,6 +45,7 @@ Future<void> main() async {
 
   await PSLocale.initialize(PlatformDispatcher.instance.locale);
   await PSNumberHelpers().initNumberModel();
+  await PSFortuneRewardConfig.instance.ensureLoaded();
   await Firebase.initializeApp();
 
   FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
@@ -113,6 +117,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      PSFortuneAds.instance.setAppForeground(true);
+    } else if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      PSFortuneAds.instance.setAppForeground(false);
+    }
+  }
+
+  @override
   void didChangeLocales(List<Locale>? locales) async {
     if (locales == null || locales.isEmpty) return;
     final country = PSLocale.resolve(locales.first);
@@ -134,6 +149,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return MaterialApp(
       key: ValueKey(PSLocale.current.country),
+      navigatorKey: psFortuneNavigatorKey,
       locale: Locale(PSLocale.current.language, PSLocale.current.country),
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: const [Locale('en'), Locale('id'), Locale('fil'), Locale('pt'),

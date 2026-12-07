@@ -1029,19 +1029,23 @@ class PSGuideNew5DialogState extends State<PSGuideNew5Dialog>
                             PSPigAds().ps_showAd(
                               context,
                               'asd_rv',
-                              onCacheResponse: (onCacheResponse) {
+                              onCacheResponse: (_) {
+                                if (!context.mounted) return;
                                 Navigator.pop(context, 0);
                                 PSGuideManager.nextStep(context);
                               },
-                              adDidClosed: (adDidClosed) async {
+                              adDidClosed: (completed) async {
+                                if (!context.mounted) return;
                                 Navigator.pop(context, 0);
                                 PSGuideManager.nextStep(context);
+                                if (!completed) return;
                                 double award = PSNumberHelpers()
                                     .getPrizeWithDolasNum();
                                 await PSLocalProvider.instance.updatedouble(
                                   PSLocalProvider.instance.ps_dolas_numberName,
                                   award,
                                 );
+                                if (!context.mounted) return;
                                 context.showAutoDismissDialog(
                                   context: context,
                                   child: PSPoGetAwardDog(award: award),
@@ -1097,13 +1101,16 @@ class PSGuideNew5DialogState extends State<PSGuideNew5Dialog>
                             PSPigAds().ps_showAd(
                               context,
                               'asd_rv',
-                              onCacheResponse: (onCacheResponse) {
+                              onCacheResponse: (_) {
+                                if (!context.mounted) return;
                                 Navigator.pop(context, 0);
                                 PSGuideManager.nextStep(context);
                               },
-                              adDidClosed: (adDidClosed) async {
+                              adDidClosed: (completed) async {
+                                if (!context.mounted) return;
                                 Navigator.pop(context, 0);
                                 PSGuideManager.nextStep(context);
+                                if (!completed) return;
                                 double award = PSNumberHelpers()
                                     .getPrizeWithDolasNum();
                                 await PSLocalProvider.instance.updatedouble(
@@ -1529,7 +1536,6 @@ class PSGuideNew8DialogState extends State<PSGuideNew8Dialog>
   bool anwer_b = false;
   bool show_c = false;
   int row = 0;
-  int dui_row = 0;
   List<String> ques = [
     PSLocale.tr("Who gives you money here?"),
     PSLocale.tr("When can you withdraw your cash?"),
@@ -1561,9 +1567,71 @@ class PSGuideNew8DialogState extends State<PSGuideNew8Dialog>
     );
   }
 
-  @override
-  void dispose() {
-    super.dispose();
+  Future<void> _answerCorrect() async {
+    if (is_quizing) return;
+    final quizRoute = ModalRoute.of(context);
+    final navigator = quizRoute?.navigator;
+    if (quizRoute == null || navigator == null) return;
+
+    ps_event_fire('new_quiz_guide_c', {});
+    setState(() {
+      is_quizing = true;
+      anwer_a = true;
+    });
+
+    try {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (!mounted || !quizRoute.isCurrent) return;
+      final award = PSNumberHelpers().intModel?.firstAdPrize;
+      if (award == null) return;
+      final result = await context.tipShow(
+        PSPopAwardToolDialog(type: .quiz, isGuide: true, award: award),
+      );
+      if (!mounted || !quizRoute.isActive || result is! int || result < 0) {
+        return;
+      }
+
+      if (row + 1 < ques.length) {
+        row += 1;
+        return;
+      }
+      if (!navigator.mounted) return;
+      final homeContext = homeKey.currentContext;
+      final nextContext = homeContext != null && homeContext.mounted
+          ? homeContext
+          : navigator.context;
+      if (!nextContext.mounted) return;
+      await PSGuideManager.nextStep(
+        nextContext,
+        onSaved: () {
+          // 领奖提示可以盖在答题引导上方，按路由移除答题引导。
+          if (quizRoute.isActive) navigator.removeRoute(quizRoute, 0);
+        },
+      );
+    } finally {
+      if (mounted && quizRoute.isActive) _clearAnswerFeedback();
+    }
+  }
+
+  Future<void> _answerWrong() async {
+    if (is_quizing) return;
+    ps_event_fire('new_quiz_guide_c', {});
+    setState(() {
+      is_quizing = true;
+      anwer_a = true;
+      show_c = true;
+    });
+    await Future<void>.delayed(const Duration(seconds: 1));
+    if (mounted) _clearAnswerFeedback();
+  }
+
+  void _clearAnswerFeedback() {
+    setState(() {
+      is_quizing = false;
+      anwer_a = false;
+      anwer_b = false;
+      show_c = false;
+    });
   }
 
   @override
@@ -1654,38 +1722,7 @@ class PSGuideNew8DialogState extends State<PSGuideNew8Dialog>
                     left: (343.w - 280.w) * 0.5,
                     top: 240.h,
                     child: ParticleButton(
-                      onTap: () {
-                        if (is_quizing) return;
-                        ps_event_fire('new_quiz_guide_c', {});
-                        setState(() {
-                          is_quizing = true;
-                          anwer_a = true;
-                        });
-                        Future.delayed(Duration(milliseconds: 1000), () async {
-                          var code = await context.tipShow(
-                            PSPopAwardToolDialog(
-                              type: .quiz,
-                              isGuide: true,
-                              award: PSNumberHelpers().intModel!.firstAdPrize,
-                            ),
-                          );
-                          if (code >= 0) {
-                            dui_row += 1;
-                            // answerA.removeAt(row);
-                            // answerB.removeAt(row);
-                            // ques.removeAt(row);
-                            if (dui_row == 3) {
-                              Navigator.pop(context, 0);
-                              PSGuideManager.nextStep(context);
-                            }
-                            setState(() {
-                              is_quizing = false;
-                              anwer_b = false;
-                              anwer_a = false;
-                            });
-                          }
-                        });
-                      },
+                      onTap: _answerCorrect,
                       child: Container(
                         width: 260.w,
                         height: 58.78.h,
@@ -1717,28 +1754,7 @@ class PSGuideNew8DialogState extends State<PSGuideNew8Dialog>
                     left: (343.w - 280.w) * 0.5,
                     top: 320.h,
                     child: ParticleButton(
-                      onTap: () {
-                        if (is_quizing) return;
-                        ps_event_fire('new_quiz_guide_c', {});
-                        row += 1;
-                        if (row + 1 >= ques.length) {
-                          row = 0;
-                        }
-                        setState(() {
-                          is_quizing = true;
-                          anwer_b = false;
-                          anwer_a = true;
-                          show_c = true;
-                        });
-                        Future.delayed(Duration(milliseconds: 1000), () {
-                          setState(() {
-                            is_quizing = false;
-                            anwer_b = false;
-                            anwer_a = false;
-                            show_c = false;
-                          });
-                        });
-                      },
+                      onTap: _answerWrong,
                       child: Container(
                         width: 260.w,
                         height: 58.78.h,
@@ -1826,6 +1842,8 @@ class PSGuideNew9Dialog extends StatefulWidget {
 
 class PSGuideNew9DialogState extends State<PSGuideNew9Dialog>
     with TickerProviderStateMixin {
+  bool _openingAccount = false;
+
   @override
   void initState() {
     super.initState();
@@ -1835,6 +1853,36 @@ class PSGuideNew9DialogState extends State<PSGuideNew9Dialog>
   @override
   void dispose() {
     super.dispose();
+  }
+
+  Future<void> _openAccount({required bool trackConfirm}) async {
+    if (_openingAccount) return;
+    final route = ModalRoute.of(context);
+    final navigator = route?.navigator;
+    if (route == null || navigator == null || !route.isCurrent) return;
+    _openingAccount = true;
+    if (trackConfirm) ps_event_fire('new_confirm_account_pop_c', {});
+    final guideContext = homeKey.currentContext ?? navigator.context;
+    try {
+      await PSGuideManager.nextStep(
+        guideContext,
+        onSaved: () {
+          if (route.isActive) navigator.removeRoute(route, 0);
+        },
+      );
+    } catch (_) {
+      if (mounted && route.isCurrent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              PSLocale.tr('Something went wrong, please try again later.'),
+            ),
+          ),
+        );
+      }
+    } finally {
+      _openingAccount = false;
+    }
   }
 
   @override
@@ -1976,11 +2024,7 @@ class PSGuideNew9DialogState extends State<PSGuideNew9Dialog>
                   ),
                   SizedBox(height: 12.h),
                   ParticleButton(
-                    onTap: () {
-                      Navigator.pop(context, 0);
-                      ps_event_fire('new_confirm_account_pop_c', {});
-                      PSGuideManager.nextStep(context);
-                    },
+                    onTap: () => _openAccount(trackConfirm: true),
                     child: Container(
                       width: 301,
                       height: 50,
@@ -2018,10 +2062,7 @@ class PSGuideNew9DialogState extends State<PSGuideNew9Dialog>
                   ),
                 ),
               ),
-              onTap: () {
-                Navigator.pop(context, 0);
-                PSGuideManager.nextStep(context);
-              },
+              onTap: () => _openAccount(trackConfirm: false),
             ),
           ],
         ),
@@ -2045,14 +2086,16 @@ class PSGuideNew10DialogState extends State<PSGuideNew10Dialog> {
     ps_event_fire('input_account_page', {});
   }
 
-  @override
-  Widget build(BuildContext context) => PSPayoutForm(
-    fullScreen: true,
-    onConfirmed: () {
-      ps_event_fire('input_account_page_c', {});
-      Navigator.pop(context, 1);
-      if (widget.showToast) {
-        context.tipShow(
+  Future<void> _confirmAccount() async {
+    final route = ModalRoute.of(context);
+    final navigator = route?.navigator;
+    if (route == null || navigator == null || !route.isActive) return;
+    final guideContext = homeKey.currentContext ?? navigator.context;
+    ps_event_fire('input_account_page_c', {});
+    if (widget.showToast) {
+      navigator.removeRoute(route, 1);
+      unawaited(
+        guideContext.tipShow(
           PSConfimOneDialog(
             isConfim: true,
             contentStr: PSLocale.tr(
@@ -2060,15 +2103,26 @@ class PSGuideNew10DialogState extends State<PSGuideNew10Dialog> {
               {'p0': PSLocale.money(PSNumberHelpers().intModel!.eqRange.first)},
             ),
           ),
-        );
-      } else {
-        Future.delayed(const Duration(milliseconds: 100), () {
-          final guideContext = homeKey.currentContext;
-          if (guideContext != null && guideContext.mounted)
-            PSGuideManager.nextStep(guideContext);
-        });
-      }
-    },
+        ),
+      );
+    } else {
+      var saved = false;
+      await PSGuideManager.nextStep(
+        guideContext,
+        onSaved: () {
+          saved = true;
+          if (route.isActive) navigator.removeRoute(route, 1);
+        },
+      );
+      if (!saved) throw StateError('Could not save guide progress');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PSPayoutForm(
+    fullScreen: true,
+    canDismiss: widget.showToast,
+    onConfirmed: _confirmAccount,
   );
 }
 

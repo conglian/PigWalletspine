@@ -40,8 +40,6 @@ class PSArtwork {
     'ps_guide3_3',
     'ps_h5_btn',
     'ps_pig_home_bg',
-    'ps_pig_home_bottom',
-    'ps_quzi_btn_pop',
     'ps_wheel_center_bg0',
     'ps_wheel_center_bg1',
     'ps_wheel_center_bg2',
@@ -408,18 +406,6 @@ class _PSArtworkImage extends ImageProvider<_PSArtworkImage> {
         final rect = Rect.fromLTWH(0, height * 0.65, width, height * 0.35);
         fill(rect, const Color(0xFFA77000));
         label(tr('More Fun'), rect.deflate(1), font: 25);
-      } else if (name == 'ps_quzi_btn_pop') {
-        final rect = Rect.fromLTWH(5, height * 0.74, width - 10, height * 0.26);
-        fill(rect, const Color(0xFF467E1A));
-        label(tr('Quiz Cash'), rect.deflate(2), font: 24);
-      } else if (name == 'ps_pig_home_bottom') {
-        const rect = Rect.fromLTWH(159, 26, 432, 80);
-        fill(rect, const Color(0xFF1188CA), radius: 18);
-        label(
-          tr('Top Earning Pigs (Refresh At 0:00 Every Day)'),
-          rect.deflate(5),
-          font: 25,
-        );
       } else if (name == 'ps_pig_home_bg') {
         // 保留金库圆框，让标牌跟随原图的角度并收在圆框内。
         canvas.save();

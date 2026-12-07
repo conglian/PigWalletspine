@@ -106,6 +106,14 @@
 -keep public class androidx.core.app.NotificationCompat{*;}
 -keep public class androidx.appcompat.widget.AppCompatImageView {*;}
 -keep public class androidx.recyclerview.*{*;}
+# Room creates generated database implementations via reflection.
+-keepclassmembers class * extends androidx.room.RoomDatabase {
+    public <init>();
+}
+# WorkManager also creates input mergers by their class name.
+-keepclassmembers class * extends androidx.work.InputMerger {
+    public <init>();
+}
 -keep class com.mbridge.msdk.foundation.tools.FastKV{*;}
 -keep class com.mbridge.msdk.foundation.tools.FastKV$Builder{*;}
 -keep public class io.bidmachine.** { *; }

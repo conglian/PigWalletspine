@@ -20,6 +20,8 @@ import '../PSBase/PSTbaBar.dart';
 import '../PSGuide/PSGuideAThree.dart';
 import '../PSModel/PSQuestionModel.dart';
 import '../PSTool/AESHelper.dart';
+import '../PSTool/PSFortuneAdEntry.dart';
+import '../PSTool/PSFortuneAds.dart';
 import '../PSTool/PSTBAEventTool.dart';
 import '../PSTool/PSQuizPanel.dart';
 import '../PSTool/ps_extension_help.dart';
@@ -598,6 +600,15 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
               ],
             ),
           ),
+          Positioned(
+            right: 13.w,
+            top: 238.h,
+            child: PSFortuneAdEntry(
+              placement: PSFortunePlacement.quizIcon,
+              tabIndex: 1,
+              size: Size(47.w, 45.w),
+            ),
+          ),
         ],
       ),
     );
@@ -613,6 +624,10 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
           award: PSNumberHelpers().getPrizeWithDolasNum(),
         ),
       );
+      if (code == PSFortuneAdEntry.rewardLandingResult) {
+        await next_quiz(showFollowups: false);
+        return;
+      }
       if (code >= 0 &&
           PSLocalProvider.instance.ps_quiz_tap_index == 3 &&
           PSLocalProvider.instance.ps_account_id.length <= 0) {
@@ -676,6 +691,10 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
           is_wheel: false,
         ),
       );
+      if (code == PSFortuneAdEntry.rewardLandingResult) {
+        await next_quiz(showFollowups: false);
+        return;
+      }
       if (code >= 0 &&
           PSLocalProvider.instance.ps_quiz_tap_index == 3 &&
           PSLocalProvider.instance.ps_account_id.length <= 0) {
@@ -852,7 +871,7 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
   }
 
   // 下一题
-  Future<void> next_quiz() async {
+  Future<void> next_quiz({bool showFollowups = true}) async {
     if (PSLocalProvider.instance.ps_quiz_num_index + 1 >=
         current_questions.length) {
       await PSLocalProvider.instance.updateint(
@@ -879,11 +898,12 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
       );
       setState(() {});
     }
-    if (PSLocalProvider.instance.ps_quiz_tap_index == 3 &&
+    if (showFollowups &&
+        PSLocalProvider.instance.ps_quiz_tap_index == 3 &&
         PSLocalProvider.instance.ps_account_id.length <= 0) {
       if (!context.mounted) return;
       context.tipShow(PSAboutTXDialog(isConfim: false));
-    } else {
+    } else if (showFollowups) {
       if (PSLocalProvider.instance.ps_quiz_tap_index == 8 ||
           PSLocalProvider.instance.ps_quiz_tap_index == 15 ||
           PSLocalProvider.instance.ps_quiz_tap_index == 20) {

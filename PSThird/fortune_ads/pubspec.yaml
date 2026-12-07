@@ -1,0 +1,19 @@
+name: fortune_ads
+description: Fortune Ads networking, task placements, tracking, and retry handling.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.8
+
+dependencies:
+  flutter:
+    sdk: flutter
+  dio: ^5.11.1
+  flutter_tba_info: ^0.0.9
+  http: ^1.2.1
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

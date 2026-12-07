@@ -19,6 +19,7 @@ class PigTabController {
   PigTabController._();
 
   static const int wheelIndex = 2;
+  static const int cashIndex = 3;
   static final LayerLink wheelIconLink = LayerLink();
 
   /// 当前选中的 tab

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -77,12 +78,14 @@ class PSPaymentSelector extends StatelessWidget {
 
 /// 两个提现入口共用表单；只有确认成功后才保存账号与渠道。
 class PSPayoutForm extends StatefulWidget {
-  final VoidCallback onConfirmed;
+  final FutureOr<void> Function() onConfirmed;
   final bool fullScreen;
+  final bool canDismiss;
   const PSPayoutForm({
     super.key,
     required this.onConfirmed,
     this.fullScreen = false,
+    this.canDismiss = true,
   });
   @override
   State<PSPayoutForm> createState() => _PSPayoutFormState();
@@ -180,19 +183,43 @@ class _PSPayoutFormState extends State<PSPayoutForm> {
     }
     setState(() => _saving = true);
     final provider = PSLocalProvider.instance;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('ps_payout_country', PSLocale.current.country);
-    await prefs.setString('ps_payout_method', _method);
-    await prefs.setString('ps_payout_name', _name.text.trim());
-    await prefs.setString('ps_payout_cpf', _cpf.text.trim());
-    await prefs.setString('ps_payout_type', _type);
-    await provider.updateString(
-      provider.ps_account_idName,
-      _account.text.trim(),
-    );
-    await provider.updateint(provider.ps_tx_ing_accountName, _selected);
-    await provider.updateint(provider.ps_account_seled_indexName, _selected);
-    if (mounted) widget.onConfirmed();
+    final account = _account.text.trim();
+    final selected = _selected;
+    final details = {
+      'ps_payout_country': PSLocale.current.country,
+      'ps_payout_method': _method,
+      'ps_payout_name': _name.text.trim(),
+      'ps_payout_cpf': _cpf.text.trim(),
+      'ps_payout_type': _type,
+    };
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final entry in details.entries) {
+        if (!await prefs.setString(entry.key, entry.value)) {
+          throw StateError('Could not save payout details');
+        }
+      }
+      if (!await provider.updateint(provider.ps_tx_ing_accountName, selected) ||
+          !await provider.updateint(
+            provider.ps_account_seled_indexName,
+            selected,
+          ) ||
+          !await provider.updateString(provider.ps_account_idName, account)) {
+        throw StateError('Could not save payout account');
+      }
+      if (mounted) await widget.onConfirmed();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            PSLocale.tr('Something went wrong, please try again later.'),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
@@ -216,14 +243,15 @@ class _PSPayoutFormState extends State<PSPayoutForm> {
                   maxLines: 2,
                 ),
               ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: IconButton(
-                  onPressed: () => Navigator.pop(context),
-                  tooltip: MaterialLocalizations.of(context).closeButtonLabel,
-                  icon: const Icon(Icons.close),
+              if (widget.canDismiss)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    tooltip: MaterialLocalizations.of(context).closeButtonLabel,
+                    icon: const Icon(Icons.close),
+                  ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 20),
@@ -315,7 +343,7 @@ class _PSPayoutFormState extends State<PSPayoutForm> {
         ],
       ),
     );
-    return Scaffold(
+    final page = Scaffold(
       backgroundColor: widget.fullScreen
           ? const Color(0xFFD6ECFF)
           : Colors.transparent,
@@ -344,5 +372,6 @@ class _PSPayoutFormState extends State<PSPayoutForm> {
         ),
       ),
     );
+    return widget.canDismiss ? page : PopScope(canPop: false, child: page);
   }
 }

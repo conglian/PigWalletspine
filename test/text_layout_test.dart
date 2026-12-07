@@ -6,6 +6,7 @@ import 'package:persistent_bottom_nav_bar/persistent_bottom_nav_bar.dart';
 import 'package:piggywalletspinearn/PSBase/PSTbaBar.dart';
 import 'package:piggywalletspinearn/PSDialog/PSDialog.dart';
 import 'package:piggywalletspinearn/PSDialog/PSGuideDialog.dart';
+import 'package:piggywalletspinearn/PSPigVC/PSPigHome.dart';
 import 'package:piggywalletspinearn/PSTool/PSLocale.dart';
 import 'package:piggywalletspinearn/PSTool/PSNumberHelpers.dart';
 import 'package:piggywalletspinearn/PSTool/ps_LocalProvider.dart';
@@ -34,6 +35,138 @@ void main() {
       )..addFont(rootBundle.load('assets/File/${font.$2}'))).load();
     }
   });
+
+  testWidgets('home leaderboard uses a static backdrop and localized title', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const message = 'Top Earning Pigs (Refresh At 0:00 Every Day)';
+    const asset = AssetImage('assets/images/ps_pig_home_bottom.webp');
+    final backdrop = find.byWidgetPredicate(
+      (widget) => widget is Image && widget.image == asset,
+    );
+    final previousCountry = PSLocale.current;
+    addTearDown(() => PSLocale.current = previousCountry);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final (size, country) in [
+      (const Size(375, 812), PSLocale.fallback),
+      (const Size(320, 568), PSLocale.countries['BR']!),
+    ]) {
+      tester.view.physicalSize = size;
+      PSLocale.current = country;
+      await tester.pumpWidget(host(const PSPigHome.preview()));
+      await tester.pump(const Duration(milliseconds: 1600));
+
+      final title = paragraphContaining(PSLocale.tr(message));
+      expect(backdrop, findsOneWidget);
+      expect(title, findsOneWidget);
+      final titleBounds = tester.getRect(title);
+      final backdropBounds = tester.getRect(backdrop);
+      expect(backdropBounds.contains(titleBounds.center), isTrue);
+      expect(titleBounds.center.dx, closeTo(backdropBounds.center.dx, 0.5));
+      expect(
+        tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('home bubbles use static artwork and a live Quiz Cash label', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final previousCountry = PSLocale.current;
+    final provider = PSLocalProvider.instance;
+    final previousLevel = provider.ps_pig_level;
+    addTearDown(() {
+      PSLocale.current = previousCountry;
+      provider.ps_pig_level = previousLevel;
+    });
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    Finder staticArtwork(String name) => find.byWidgetPredicate(
+      (widget) =>
+          widget is Image &&
+          widget.image == AssetImage('assets/images/$name.webp'),
+    );
+
+    for (final (size, country, level) in [
+      (const Size(375, 812), PSLocale.fallback, 0),
+      (const Size(320, 568), PSLocale.countries['BR']!, 1),
+      (const Size(375, 812), PSLocale.countries['BR']!, 2),
+    ]) {
+      tester.view.physicalSize = size;
+      PSLocale.current = country;
+      provider.ps_pig_level = level;
+      await tester.pumpWidget(host(const PSPigHome.preview()));
+      await tester.pump(const Duration(milliseconds: 1600));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      final quiz = find.byType(PSQuizBubble);
+      expect(
+        find.descendant(of: quiz, matching: staticArtwork('ps_quzi_btn_pop')),
+        findsOneWidget,
+      );
+      final caption = find.descendant(
+        of: quiz,
+        matching: paragraphContaining(PSLocale.tr('Quiz Cash')),
+      );
+      expect(caption, findsOneWidget);
+      final labelBounds = tester.getRect(caption);
+      final bubbleBounds = tester.getRect(quiz);
+      expect(labelBounds.center.dx, closeTo(bubbleBounds.center.dx, 0.5));
+      expect(labelBounds.center.dy, greaterThan(bubbleBounds.center.dy));
+      expect(labelBounds.bottom, lessThanOrEqualTo(bubbleBounds.bottom + 0.5));
+      final paragraph = tester.renderObject<RenderParagraph>(caption);
+      expect(paragraph.didExceedMaxLines, isFalse);
+
+      final wheel = find.byType(PSWheelBubble);
+      const wheelArtwork = AssetImage('assets/images/ps_wheel_bubble.png');
+      await tester.runAsync(
+        () => precacheImage(wheelArtwork, tester.element(wheel)),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: wheel,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Image && widget.image == wheelArtwork,
+          ),
+        ),
+        findsOneWidget,
+      );
+      final wheelImage = tester.widget<RawImage>(
+        find.descendant(of: wheel, matching: find.byType(RawImage)),
+      );
+      expect(wheelImage.image?.width, 138);
+      expect(wheelImage.image?.height, 138);
+      expect(
+        find.descendant(of: wheel, matching: find.byType(ScaleTransition)),
+        findsNothing,
+      );
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is PSStrokeText &&
+              widget.text == PSLocale.tr('Wheel Cash'),
+        ),
+        findsOneWidget,
+      );
+      expect(staticArtwork('ps_apple_bubble'), findsOneWidget);
+      expect(staticArtwork('ps_home_pop_$level'), findsNWidgets(3));
+      expect(staticArtwork('ps_ad_icon'), findsNWidgets(3));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('localized button labels remain centered and fit their width', (
     tester,
   ) async {

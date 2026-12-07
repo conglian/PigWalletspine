@@ -1,0 +1,21 @@
+{
+  "task_num": 1,
+  "money_prize": [
+    {"first_number": 0, "type": 0, "prize": [5, 10], "end_number": 50},
+    {"first_number": 50, "type": 0, "prize": [2, 5], "end_number": 90},
+    {"first_number": 90, "type": 0, "prize": [1, 2], "end_number": 95},
+    {"first_number": 95, "type": 0, "prize": [0.5, 0.8], "end_number": 100}
+  ],
+  "diamond_prize": [
+    {"first_number": 0, "type": 1, "prize": [2, 3], "end_number": 5},
+    {"first_number": 5, "type": 1, "prize": [1, 2], "end_number": 10},
+    {"first_number": 10, "type": 1, "prize": [0.5, 0.8], "end_number": 15},
+    {"first_number": 15, "type": 1, "prize": [0.1, 0.5], "end_number": 19},
+    {"first_number": 19, "type": 1, "prize": [0.01, 0.05], "end_number": 20}
+  ],
+  "gold_prize": [
+    {"first_number": 0, "type": 2, "prize": [1, 2], "end_number": 5},
+    {"first_number": 5, "type": 2, "prize": [0.5, 0.8], "end_number": 8},
+    {"first_number": 8, "type": 2, "prize": [0.01, 0.02], "end_number": 10}
+  ]
+}

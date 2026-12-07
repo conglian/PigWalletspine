@@ -12,6 +12,8 @@ import 'package:provider/provider.dart';
 import 'package:spine_flutter/spine_widget.dart' as spine;
 import '../PSBase/PSTbaBar.dart';
 import '../PSGuide/PSGuideAThree.dart';
+import '../PSTool/PSFortuneAdEntry.dart';
+import '../PSTool/PSFortuneAds.dart';
 import '../PSTool/PSNumberHelpers.dart';
 import '../PSTool/PSTBAEventTool.dart';
 import '../PSTool/ps_GradientNumber.dart';
@@ -175,12 +177,7 @@ class _PSPigWheelState extends State<PSPigWheel>
             right: 20.w,
             top: 160.h,
             child: ParticleButton(
-              child: PSBouncyImage(
-                imagePath: 'ps_quzi_btn_pop',
-                width: 69,
-                height: 66,
-                enableAnimation: true,
-              ),
+              child: const PSQuizBubble(width: 69, height: 66),
               onTap: () {
                 PigTabController.switchTo(1);
               },
@@ -206,6 +203,15 @@ class _PSPigWheelState extends State<PSPigWheel>
                 );
               },
               child: PSImg(name: 'ps_box_btns', width: 50, height: 50),
+            ),
+          ),
+          Positioned(
+            right: 13.w,
+            top: 228.h,
+            child: PSFortuneAdEntry(
+              placement: PSFortunePlacement.wheelIcon,
+              tabIndex: PigTabController.wheelIndex,
+              size: Size(47.w, 45.w),
             ),
           ),
         ],

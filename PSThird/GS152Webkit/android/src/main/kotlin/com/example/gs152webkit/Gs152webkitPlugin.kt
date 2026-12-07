@@ -37,8 +37,7 @@ class Gs152webkitPlugin :
             "openBrowser" -> {
                 val url = call.argument<String>("url")
                 if (url != null) {
-                    openBrowser(url)
-                    result.success(true)
+                    result.success(openBrowser(url))
                 } else {
                     result.error("INVALID_URL", "URL is null", null)
                 }
@@ -47,27 +46,26 @@ class Gs152webkitPlugin :
         }
     }
 
-    private fun openBrowser(url: String) {
+    private fun openBrowser(url: String): Boolean {
         Log.d("WebViewPage", "Gs130pacessPlugin openBrowser $url")
-        try {
-            var intent: Intent? = if (url.startsWith("intent")) {
+        return try {
+            val intent = if (url.startsWith("intent")) {
                 Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
             } else {
                 Intent(Intent.ACTION_VIEW, Uri.parse(url))
             }
 
-            intent?.apply {
-//                if (isHuawei()) {
-//                    setPackage(getDefaultBrowser())
-//                }
+            intent.apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
                 component = null
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
 
             context.startActivity(intent)
+            true
         } catch (e: Exception) {
             Log.e("Gs152pacessPlugin", "openBrowser error: $e")
+            false
         }
     }
 

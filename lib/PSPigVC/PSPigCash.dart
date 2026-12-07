@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:piggywalletspinearn/PSBase/PSTbaBar.dart';
 import 'package:piggywalletspinearn/PSDialog/PSDialog.dart';
+import 'package:piggywalletspinearn/PSTool/PSFortuneAds.dart';
 import 'package:piggywalletspinearn/PSTool/PSNumberHelpers.dart';
 import 'package:piggywalletspinearn/PSTool/PigWheelPage.dart';
 import 'package:piggywalletspinearn/PSTool/ps_LocalProvider.dart';
@@ -16,11 +17,15 @@ import 'package:provider/provider.dart';
 import '../PSGuide/PSGuideAThree.dart';
 import '../PSTool/ps_GradientNumber.dart';
 import '../PSTool/ps_extension_help.dart';
+import '../PSTool/ps_fortune_payout_tasks.dart';
+import '../PSTool/ps_fortune_stage_reward.dart';
 import '../PSTool/ps_img.dart';
 import '../PSTool/ps_stroke_text.dart';
 
 class PSPigCash extends StatefulWidget {
-  const PSPigCash({super.key});
+  const PSPigCash({super.key, this.fortuneAds});
+
+  final PSFortuneAds? fortuneAds;
 
   @override
   State<PSPigCash> createState() => _PSPigCashState();
@@ -35,26 +40,6 @@ class _PSPigCashState extends State<PSPigCash>
   );
 
   List<int> tx_list = PSNumberHelpers().intModel!.eqRange;
-  // 每个 cell 高度数组
-  List<double> cellHeights = [
-    PSLocalProvider.instance.ps_tx_ing_number == 0 &&
-            PSLocalProvider.instance.ps_pig_level >= 1
-        ? 159
-        : 78,
-    PSLocalProvider.instance.ps_tx_ing_number == 1 &&
-            PSLocalProvider.instance.ps_pig_level >= 1
-        ? 159
-        : 78,
-    PSLocalProvider.instance.ps_tx_ing_number == 2 &&
-            PSLocalProvider.instance.ps_pig_level >= 1
-        ? 159
-        : 78,
-    PSLocalProvider.instance.ps_tx_ing_number == 3 &&
-            PSLocalProvider.instance.ps_pig_level >= 1
-        ? 159
-        : 78,
-  ];
-
   late StreamSubscription _subscription;
 
   @override
@@ -64,28 +49,10 @@ class _PSPigCashState extends State<PSPigCash>
     // Subscribe to the stream
     _subscription = PSPigCashNotificationService.stream.listen((value) {
       if (!mounted) return; // <-- make sure widget is still in tree
-      setState(() {
-        cellHeights = [
-          PSLocalProvider.instance.ps_tx_ing_number == 0 &&
-                  PSLocalProvider.instance.ps_pig_level >= 1
-              ? 159
-              : 78,
-          PSLocalProvider.instance.ps_tx_ing_number == 1 &&
-                  PSLocalProvider.instance.ps_pig_level >= 1
-              ? 159
-              : 78,
-          PSLocalProvider.instance.ps_tx_ing_number == 2 &&
-                  PSLocalProvider.instance.ps_pig_level >= 1
-              ? 159
-              : 78,
-          PSLocalProvider.instance.ps_tx_ing_number == 3 &&
-                  PSLocalProvider.instance.ps_pig_level >= 1
-              ? 159
-              : 78,
-        ];
-      });
+      setState(() {});
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       setState(() {
         atc_selecd_index = PSLocale.paymentIndex(
           PSLocalProvider.instance.ps_tx_ing_account,
@@ -421,17 +388,6 @@ class _PSPigCashState extends State<PSPigCash>
                     onChanged: (value) {
                       setState(() {
                         atc_selecd_index = value;
-                        cellHeights = List.generate(
-                          4,
-                          (index) =>
-                              PSLocalProvider.instance.ps_tx_ing_account ==
-                                      value &&
-                                  PSLocalProvider.instance.ps_tx_ing_number ==
-                                      index &&
-                                  PSLocalProvider.instance.ps_pig_level >= 1
-                              ? 159
-                              : 78,
-                        );
                       });
                     },
                   ),
@@ -445,19 +401,9 @@ class _PSPigCashState extends State<PSPigCash>
                 ),
                 SizedBox(height: 20.h),
                 Expanded(
-                  child: ListView.builder(
-                    padding: EdgeInsets.zero,
-                    itemCount: cellHeights.length,
-                    itemBuilder: (context, index) {
-                      return Container(
-                        height: cellHeights[index],
-                        margin: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 8,
-                        ),
-                        child: getCashListtype(index),
-                      );
-                    },
+                  child: Consumer<PSLocalProvider>(
+                    builder: (context, provider, _) =>
+                        _withdrawalTiers(context, provider),
                   ),
                 ),
               ],
@@ -486,14 +432,59 @@ class _PSPigCashState extends State<PSPigCash>
     return PSLocale.current.country == 'BR';
   }
 
-  Widget getCashListtype(int row) {
-    if (row == PSLocalProvider.instance.ps_tx_ing_number &&
-        PSLocalProvider.instance.ps_tx_ing_account == atc_selecd_index &&
-        PSLocalProvider.instance.ps_pig_level >= 1) {
-      return getCashTypeTwo(row);
-    } else {
-      return getCashTypeOne(row);
-    }
+  Widget _withdrawalTiers(BuildContext context, PSLocalProvider provider) {
+    final selectedTaskRow = provider.ps_tx_ing_number;
+    final taskRow =
+        selectedTaskRow >= 0 &&
+            selectedTaskRow < tx_list.length &&
+            provider.ps_tx_ing_account == atc_selecd_index &&
+            provider.ps_pig_level >= 1
+        ? selectedTaskRow
+        : null;
+    final offerRow = taskRow ?? 0;
+
+    return ListView(
+      padding: EdgeInsets.zero,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var row = 0; row < tx_list.length; row++) ...[
+                Padding(
+                  key: ValueKey(row),
+                  padding: EdgeInsets.only(
+                    top: 8,
+                    bottom: row == offerRow ? 0 : 8,
+                  ),
+                  child: row == taskRow
+                      ? SizedBox(height: 159, child: getCashTypeTwo(row))
+                      : SizedBox(height: 78, child: getCashTypeOne(row)),
+                ),
+                if (row == offerRow) ...[
+                  // 提现广告跟随任务卡，没有任务卡时放在第一档下方。
+                  PSFortunePayoutTasks(
+                    key: const ValueKey('fortune-payout-tasks'),
+                    ads: widget.fortuneAds ?? PSFortuneAds.instance,
+                    rewardStage: provider.ps_pig_level,
+                    onCompleted: (taskId) => grantPSFortuneStageReward(
+                      context,
+                      taskId,
+                      canShowReward: () =>
+                          PigTabController.currentIndex.value ==
+                              PigTabController.cashIndex &&
+                          (ModalRoute.of(context)?.isCurrent ?? true),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   Widget getCashTypeTwo(int row) {

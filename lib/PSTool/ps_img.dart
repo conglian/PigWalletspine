@@ -2,6 +2,7 @@ import 'PSArtwork.dart';
 import 'PSLocale.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:piggywalletspinearn/PSTool/ps_extension_help.dart';
+import 'ps_text.dart';
 
 class PSImg extends StatelessWidget {
   final String name;
@@ -79,6 +80,7 @@ class PSBouncyImage extends StatefulWidget {
   final double width; // 宽度
   final double height; // 高度
   final bool enableAnimation; // ✅ 是否启用动画
+  final Widget? overlay;
 
   const PSBouncyImage({
     super.key,
@@ -86,6 +88,7 @@ class PSBouncyImage extends StatefulWidget {
     required this.width,
     required this.height,
     this.enableAnimation = true, // 默认启用动画
+    this.overlay,
   });
 
   @override
@@ -139,25 +142,93 @@ class _PSBouncyImageState extends State<PSBouncyImage>
 
   @override
   Widget build(BuildContext context) {
-    // ❌ 如果动画关闭，直接返回静态图片
-    if (!widget.enableAnimation) {
-      return Image(
-        image: PSArtwork.provider(widget.imagePath),
-        width: widget.width,
-        height: widget.height,
-      );
-    }
+    final overlay = widget.overlay;
+    final image = Image(
+      image: PSArtwork.provider(widget.imagePath),
+      width: widget.width,
+      height: widget.height,
+      excludeFromSemantics: overlay != null,
+      errorBuilder: (_, _, _) =>
+          SizedBox(width: widget.width, height: widget.height),
+    );
+    final content = overlay == null
+        ? image
+        : Stack(
+            children: [
+              image,
+              Positioned.fill(child: overlay),
+            ],
+          );
+    return widget.enableAnimation
+        ? ScaleTransition(scale: _scale, child: content)
+        : content;
+  }
+}
 
-    // ✅ 启用动画时，应用缩放效果
-    return ScaleTransition(
-      scale: _scale,
-      child: Image(
-        image: PSArtwork.provider(widget.imagePath),
-        width: widget.width,
-        height: widget.height,
+class PSQuizBubble extends StatelessWidget {
+  const PSQuizBubble({super.key, required this.width, required this.height});
+
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return PSBouncyImage(
+      imagePath: 'ps_quzi_btn_pop',
+      width: width,
+      height: height,
+      // 标签随气泡一起缩放，覆盖原图英文，同时避免把文字合成到图片里。
+      overlay: FittedBox(
+        child: SizedBox(
+          width: 138,
+          height: 132,
+          child: Stack(
+            children: [
+              Positioned(
+                left: 5,
+                right: 5,
+                top: 94,
+                bottom: 0,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF467E1A),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: PSText(
+                      text: PSLocale.tr('Quiz Cash'),
+                      size: 24,
+                      color: const Color(0xFFFFFFFF),
+                      weight: FontWeight.w900,
+                      maxLines: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
+}
+
+/// 转盘浮标用静态 PNG，入场和点击反馈由入口容器处理。
+class PSWheelBubble extends StatelessWidget {
+  const PSWheelBubble({super.key, required this.width, required this.height});
+
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+    'assets/images/ps_wheel_bubble.png',
+    width: width,
+    height: height,
+    fit: BoxFit.contain,
+    errorBuilder: (_, _, _) => SizedBox(width: width, height: height),
+  );
 }
 
 class PSAnimatedImageMove extends StatefulWidget {

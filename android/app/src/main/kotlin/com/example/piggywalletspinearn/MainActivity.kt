@@ -1,18 +1,35 @@
 package com.example.piggywalletspinearn
 
+import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
 import android.os.Bundle
 import com.facebook.FacebookSdk
 import com.facebook.appevents.AppEventsLogger
 import com.facebook.appevents.AppEventsConstants
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
-import android.content.Context
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.example.piggywalletspinearn/facebook"
+    private val pendingDeepLinks = ArrayDeque<String>()
+    private var deepLinkChannel: EventChannel? = null
+    private var deepLinkSink: EventChannel.EventSink? = null
+
+    private companion object {
+        const val DEEP_LINK_CHANNEL = "com.piggywallet.spinfun.pro/adjust_deeplinks"
+        const val ADJUST_LINK_HOST = "piggywallet152.go.link"
+        const val PENDING_DEEP_LINKS_KEY = "pending_adjust_deep_links"
+        const val MAX_DEEP_LINK_LENGTH = 8192
+        const val MAX_PENDING_DEEP_LINKS = 16
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        savedInstanceState?.getStringArrayList(PENDING_DEEP_LINKS_KEY)?.let {
+            pendingDeepLinks.addAll(it)
+        }
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveDeepLink(intent)
 
         MethodChannel(flutterEngine!!.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -68,4 +85,66 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        deepLinkChannel = EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DEEP_LINK_CHANNEL,
+        ).apply {
+            setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    deepLinkSink = events
+                    while (pendingDeepLinks.isNotEmpty()) {
+                        events.success(pendingDeepLinks.removeFirst())
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    deepLinkSink = null
+                }
+            })
+        }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        deepLinkChannel?.setStreamHandler(null)
+        deepLinkChannel = null
+        deepLinkSink = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveDeepLink(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(PENDING_DEEP_LINKS_KEY, ArrayList(pendingDeepLinks))
+    }
+
+    private fun receiveDeepLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        val link = uri.toString()
+        if (
+            !uri.isHierarchical || link.length > MAX_DEEP_LINK_LENGTH ||
+            link.any { it.isWhitespace() || it.isISOControl() || it == '\\' }
+        ) return
+
+        val allowed = when (uri.scheme) {
+            "https" -> uri.encodedAuthority == ADJUST_LINK_HOST
+            BuildConfig.ADJUST_DEEP_LINK_SCHEME -> link.startsWith("${uri.scheme}://")
+            else -> false
+        }
+        if (!allowed) return
+
+        val sink = deepLinkSink
+        if (sink != null) {
+            sink.success(link)
+        } else {
+            if (pendingDeepLinks.size == MAX_PENDING_DEEP_LINKS) pendingDeepLinks.removeFirst()
+            pendingDeepLinks.addLast(link)
+        }
+    }
 }

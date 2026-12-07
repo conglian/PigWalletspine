@@ -1,3 +1,10 @@
+import com.android.build.api.dsl.ApplicationExtension
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
+
+plugins {
+    id("com.android.application") apply false
+}
+
 allprojects {
     repositories {
         google()
@@ -63,6 +70,19 @@ rootProject.layout.buildDirectory.value(newBuildDir)
 subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
+
+    pluginManager.withPlugin("com.android.library") {
+        val appProject = rootProject.project(":app")
+        extensions.configure<LibraryAndroidComponentsExtension> {
+            finalizeDsl { library ->
+                // Older Flutter plugins pin a lower SDK than their AndroidX libraries require.
+                val appSdk = appProject.extensions.getByType<ApplicationExtension>().compileSdk
+                if (appSdk != null && (library.compileSdk ?: 0) < appSdk) {
+                    library.compileSdk = appSdk
+                }
+            }
+        }
+    }
 }
 subprojects {
     project.evaluationDependsOn(":app")

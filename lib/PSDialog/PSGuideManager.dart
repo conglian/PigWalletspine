@@ -36,6 +36,7 @@ class PSGuideManager {
   // 外部调用显示引导
   static Future<void> showStep(BuildContext contexts) async {
     final state = await getState();
+    if (!contexts.mounted) return;
     int step = state.currentStep;
     switch (step) {
       case 0:
@@ -136,28 +137,20 @@ class PSGuideManager {
         }
         break;
       case 9:
+        final navigator = Navigator.of(contexts);
         if (homeKey.currentContext == null) {
-          // 冷启动需要多处理一步
-          Navigator.pushReplacement(
-            contexts,
-            MaterialPageRoute(builder: (_) => PigBottomExample(key: homeKey)),
-          );
-          Future.delayed(Duration(seconds: 1), () {
-            Navigator.push(
-              homeKey.currentContext!,
-              MaterialPageRoute(
-                builder: (_) => PSGuideNew10Dialog(showToast: false),
-              ),
-            );
-          });
-        } else {
-          Navigator.push(
-            contexts,
-            MaterialPageRoute(
-              builder: (_) => PSGuideNew10Dialog(showToast: false),
+          // 冷启动时在同一个导航栈中恢复首页和必填账号页。
+          navigator.pushReplacement<void, void>(
+            MaterialPageRoute<void>(
+              builder: (_) => PigBottomExample(key: homeKey),
             ),
           );
         }
+        navigator.push<int>(
+          MaterialPageRoute<int>(
+            builder: (_) => const PSGuideNew10Dialog(showToast: false),
+          ),
+        );
         break;
       case 10:
         if (homeKey.currentContext == null) {
@@ -207,7 +200,10 @@ class PSGuideManager {
   }
 
   /// 下一步
-  static Future<void> nextStep(BuildContext context) async {
+  static Future<void> nextStep(
+    BuildContext context, {
+    VoidCallback? onSaved,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     int step = prefs.getInt(_stepKey) ?? 0;
 
@@ -216,9 +212,13 @@ class PSGuideManager {
     if (step >= totalSteps) {
       await finishGuide();
     } else {
-      await prefs.setInt(_stepKey, step);
+      if (!await prefs.setInt(_stepKey, step)) {
+        await prefs.reload();
+        return;
+      }
     }
-    await showStep(context);
+    onSaved?.call();
+    if (context.mounted) await showStep(context);
   }
 
   /// 完成引导

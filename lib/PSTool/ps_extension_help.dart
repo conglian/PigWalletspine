@@ -382,10 +382,9 @@ extension showAutoDismissDialogs on BuildContext {
     bool barrierDismissible = false,
     Color? barrierColor = Colors.black54,
     double blurSigma = 0.0,
+    bool waitForDismissal = false,
   }) async {
-    late Route dialogRoute;
-
-    dialogRoute = RawDialogRoute(
+    final dialogRoute = RawDialogRoute<void>(
       barrierDismissible: barrierDismissible,
       barrierColor: barrierColor,
       transitionDuration: const Duration(milliseconds: 200),
@@ -431,8 +430,9 @@ extension showAutoDismissDialogs on BuildContext {
     // 自动关闭
     Future.delayed(duration, () {
       // 只关闭自己，不影响其他 Dialog
-      dialogRoute.navigator?.removeRoute(dialogRoute);
+      if (dialogRoute.isActive) dialogRoute.navigator?.removeRoute(dialogRoute);
     });
+    if (waitForDismissal) await dialogRoute.completed;
   }
 }
 

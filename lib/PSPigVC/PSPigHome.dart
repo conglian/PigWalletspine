@@ -19,6 +19,8 @@ import '../PSDialog/PSGuideDialog.dart';
 import '../PSGuide/PSGuideAThree.dart';
 import '../PSTool/PSAdAManger.dart';
 import '../PSTool/PSFKManger.dart';
+import '../PSTool/PSFortuneAdEntry.dart';
+import '../PSTool/PSFortuneAds.dart';
 import '../PSTool/PSInAppNotification.dart';
 import '../PSTool/PSMarqueeText.dart';
 import '../PSTool/PSNoticeHelp.dart';
@@ -34,6 +36,71 @@ class PSPigHome extends StatefulWidget {
 
   @override
   State<PSPigHome> createState() => _PSPigHomeState();
+}
+
+class _RankBackground extends StatelessWidget {
+  const _RankBackground();
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 标题沿用原图中的矩形位置，背景直接使用缓存的静态素材。
+        final scaleX = constraints.maxWidth / 750;
+        final scaleY = constraints.maxHeight / 828;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.asset(
+              'assets/images/ps_pig_home_bottom.webp',
+              fit: BoxFit.fill,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xFF850606), Color(0xFFE70024)],
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 159 * scaleX,
+              top: 26 * scaleY,
+              width: 432 * scaleX,
+              height: 80 * scaleY,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1188CA),
+                  borderRadius: BorderRadius.all(
+                    Radius.elliptical(18 * scaleX, 18 * scaleY),
+                  ),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 5 * scaleX,
+                    vertical: 5 * scaleY,
+                  ),
+                  child: Center(
+                    child: PSText(
+                      text: PSLocale.tr(
+                        'Top Earning Pigs (Refresh At 0:00 Every Day)',
+                      ),
+                      size: 25 * scaleX,
+                      color: Colors.white,
+                      weight: FontWeight.w900,
+                      maxLines: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
 }
 
 class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
@@ -242,7 +309,7 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                   right: 0,
                   top: rankBackgroundTop,
                   bottom: 0,
-                  child: const PSImg(name: 'ps_pig_home_bottom'),
+                  child: const _RankBackground(),
                 ),
                 LayoutBuilder(
                   builder: (context, constraints) {
@@ -970,7 +1037,8 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                       context,
                       'asd_rv',
                       onCacheResponse: (onCacheResponse) async {},
-                      adDidClosed: (adDidClosed) async {
+                      adDidClosed: (completed) async {
+                        if (!completed || !context.mounted) return;
                         if (PSLocalProvider.instance.ps_pig_level == 0) {
                           int code = await context.tipShow(
                             PSPopAwardToolDialog(
@@ -1080,7 +1148,8 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                           context,
                           'nskdh_moneybub_rv',
                           onCacheResponse: (onCacheResponse) async {},
-                          adDidClosed: (adDidClosed) async {
+                          adDidClosed: (completed) async {
+                            if (!completed || !context.mounted) return;
                             if (PSLocalProvider.instance.ps_pig_level == 0) {
                               await PSLocalProvider.instance.updatedouble(
                                 PSLocalProvider.instance.ps_dolas_numberName,
@@ -1099,6 +1168,7 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                               child: PSPoGetAwardDog(award: bubble_award_two),
                             );
                             Future.delayed(Duration(seconds: 2), () {
+                              if (!context.mounted) return;
                               setState(() {
                                 bubble_award_two =
                                     PSLocalProvider.instance.ps_pig_level == 0
@@ -1157,7 +1227,8 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                           context,
                           'nskdh_moneybub_rv',
                           onCacheResponse: (onCacheResponse) async {},
-                          adDidClosed: (adDidClosed) async {
+                          adDidClosed: (completed) async {
+                            if (!completed || !context.mounted) return;
                             if (PSLocalProvider.instance.ps_pig_level == 0) {
                               await PSLocalProvider.instance.updatedouble(
                                 PSLocalProvider.instance.ps_dolas_numberName,
@@ -1176,6 +1247,7 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                               child: PSPoGetAwardDog(award: bubble_award_three),
                             );
                             Future.delayed(Duration(seconds: 2), () {
+                              if (!context.mounted) return;
                               setState(() {
                                 bubble_award_three =
                                     PSLocalProvider.instance.ps_pig_level == 0
@@ -1231,12 +1303,7 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                     PigTabController.switchTo(1);
                     ps_event_fire('home_float_quiz', {});
                   },
-                  child: PSBouncyImage(
-                    imagePath: 'ps_quzi_btn_pop',
-                    width: 70.44,
-                    height: 70.2,
-                    enableAnimation: true,
-                  ),
+                  child: const PSQuizBubble(width: 70.44, height: 70.2),
                 ),
               ),
             ),
@@ -1255,12 +1322,7 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                   },
                   child: Stack(
                     children: [
-                      PSBouncyImage(
-                        imagePath: 'ps_wheel_bubble',
-                        width: 70.44,
-                        height: 70.2,
-                        enableAnimation: true,
-                      ),
+                      const PSWheelBubble(width: 70.44, height: 70.2),
                       Positioned(
                         bottom: 3,
                         left: 5,
@@ -1280,6 +1342,16 @@ class _PSPigHomeState extends State<PSPigHome> with TickerProviderStateMixin {
                   ),
                 ),
               ),
+            ),
+          ),
+          Positioned(
+            right: 13.w,
+            // 现有首页布局的答题浮标和跑马灯占用了设计参考位的部分空间。
+            top: 381.h,
+            child: PSFortuneAdEntry(
+              placement: PSFortunePlacement.homeIcon,
+              tabIndex: 0,
+              size: Size(47.w, 45.w),
             ),
           ),
           Positioned(

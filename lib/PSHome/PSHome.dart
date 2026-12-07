@@ -662,12 +662,7 @@ class _PSHomeState extends State<PSHome> with TickerProviderStateMixin {
                   onTap: () {
                     PigTabController.switchTo(2);
                   },
-                  child: PSBouncyImage(
-                    imagePath: 'ps_wheel_bubble',
-                    width: 68.44,
-                    height: 69.2,
-                    enableAnimation: true,
-                  ),
+                  child: const PSWheelBubble(width: 68.44, height: 69.2),
                 ),
               ),
             ),

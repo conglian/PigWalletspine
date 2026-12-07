@@ -763,9 +763,11 @@ class PSNoticeHelp with WidgetsBindingObserver {
         });
         // 执行前台逻辑
         ps_session_fire();
-        if (!PSPigAds().is_showAd) {
+        await WidgetsBinding.instance.endOfFrame;
+        final context = homeKey.currentContext;
+        if (context != null && context.mounted && !PSPigAds().is_showAd) {
           PSPigAds().ps_showAd(
-            homeKey.currentState!.context,
+            context,
             'nskdh_launch',
             showDialog: false,
             onCacheResponse: (onCacheResponse) {},

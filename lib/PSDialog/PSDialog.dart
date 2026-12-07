@@ -21,6 +21,8 @@ import 'package:provider/provider.dart';
 import 'package:spine_flutter/spine_widget.dart' as spine;
 import '../PSPigVC/PSPigCash.dart';
 import '../PSTool/PSAdAManger.dart';
+import '../PSTool/PSFortuneAdEntry.dart';
+import '../PSTool/PSFortuneAds.dart';
 import '../PSTool/PSMarqueeText.dart';
 import '../PSTool/PSRankData.dart';
 import '../PSTool/PSTBAEventTool.dart';
@@ -31,6 +33,99 @@ import 'PSGuideDialog.dart';
 enum AdStatus { adLoadfaild, notWifi, adLimit, noticeOpen, notWheel }
 
 enum AwardType { quiz, wheel, other, apple, buble }
+
+class _RewardDialogContent extends StatelessWidget {
+  const _RewardDialogContent({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: SizedBox(
+        width: MediaQuery.sizeOf(context).width,
+        child: Column(mainAxisSize: MainAxisSize.min, children: children),
+      ),
+    ),
+  );
+}
+
+class _FortuneRewardBanner extends StatelessWidget {
+  const _FortuneRewardBanner({required this.type, required this.rewardStage});
+
+  final AwardType type;
+  // 按原弹窗的阶段取独立的 Fortune 广告奖励。
+  final int rewardStage;
+
+  @override
+  Widget build(BuildContext context) {
+    final placement = switch (type) {
+      AwardType.wheel => PSFortunePlacement.wheelRewardBanner,
+      AwardType.quiz => PSFortunePlacement.quizRewardBanner,
+      _ => null,
+    };
+    if (placement == null) return const SizedBox.shrink();
+
+    return PSFortuneAdEntry(
+      placement: placement,
+      padding: EdgeInsets.only(top: 10.h),
+      size: Size(345.w, 72.h),
+      rewardStage: rewardStage,
+    );
+  }
+}
+
+mixin _RewardDialogClaim<T extends StatefulWidget> on State<T> {
+  bool _claimStarted = false;
+  bool _claimInProgress = false;
+
+  void _dismissRewardDialog(int result) {
+    if (!mounted || _claimInProgress) return;
+    final route = ModalRoute.of(context);
+    if (route != null) _closeRewardRoute(route, result);
+  }
+
+  bool _closeRewardRoute(ModalRoute<dynamic> route, int result) {
+    final navigator = route.navigator;
+    if (navigator == null || !navigator.mounted || !route.isActive) return false;
+    if (route.isCurrent) {
+      navigator.pop(result);
+    } else {
+      navigator.removeRoute(route, result);
+    }
+    return true;
+  }
+
+  Future<void> _grantReward(String balanceKey, double value, double award) async {
+    if (!mounted || _claimStarted) return;
+    final route = ModalRoute.of(context);
+    final navigator = route?.navigator;
+    if (route == null || navigator == null || !route.isActive) return;
+    _claimStarted = true;
+    _claimInProgress = true;
+
+    try {
+      final saved = await PSLocalProvider.instance.updatedouble(
+        balanceKey,
+        value,
+      );
+      if (!saved) {
+        _claimStarted = false;
+        return;
+      }
+      if (!_closeRewardRoute(route, 1)) return;
+      await navigator.context.showAutoDismissDialog(
+        context: navigator.context,
+        child: PSPoGetAwardDog(award: award),
+      );
+    } catch (error) {
+      'Could not complete reward claim: ${error.runtimeType}'.log();
+    } finally {
+      _claimInProgress = false;
+    }
+  }
+}
 
 class _AdActionLabel extends StatelessWidget {
   const _AdActionLabel({required this.child, this.showAdBadge = true});
@@ -2040,8 +2135,8 @@ class PSTXRankDialogState extends State<PSTXRankDialog>
                     context,
                     'nskdh_queue_rv',
                     onCacheResponse: (onCacheResponse) {},
-                    adDidClosed: (adDidClosed) {
-                      rankupdate();
+                    adDidClosed: (completed) {
+                      if (completed && mounted) rankupdate();
                     },
                   );
                 },
@@ -2143,8 +2238,8 @@ class PSTXRankDialogState extends State<PSTXRankDialog>
         PSLocalProvider.instance.ps_tx_task_indexName,
         0,
       );
-      Navigator.pop(context, 1);
       if (!mounted) return;
+      Navigator.pop(context, 1);
       PSDialogTool.toastRanking(context, 1);
       context.tipShow(
         PSTXLastDialog(type: PSLocalProvider.instance.ps_tx_task_index),
@@ -2806,11 +2901,26 @@ class PSPopAwardToolDialog extends StatefulWidget {
 }
 
 class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
-    with SingleTickerProviderStateMixin {
+    with
+        SingleTickerProviderStateMixin,
+        _RewardDialogClaim<PSPopAwardToolDialog> {
+  bool _showRewardBanner = false;
+
+  Future<void> _completeReward() => _grantReward(
+    PSLocalProvider.instance.ps_dolas_numberName,
+    widget.award,
+    widget.award,
+  );
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // 仅常规转盘和答题的美元奖励弹窗共用首次跳过横幅的记录。
+      if (!widget.isGuide && (widget.type == .wheel || widget.type == .quiz)) {
+        unawaited(_registerRewardDialog());
+      }
       if (widget.isGuide) {
         ps_event_fire('new_quiz_correct_pop', {});
       }
@@ -2824,6 +2934,18 @@ class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
     });
   }
 
+  Future<void> _registerRewardDialog() async {
+    try {
+      final previouslyShown = await PSLocalProvider.instance
+          .recordCashRewardDialogShown();
+      if (previouslyShown && mounted) {
+        setState(() => _showRewardBanner = true);
+      }
+    } catch (error) {
+      'Could not read cash reward dialog history: ${error.runtimeType}'.log();
+    }
+  }
+
   @override
   void dispose() {
     super.dispose();
@@ -2831,8 +2953,7 @@ class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisAlignment: .center,
+    return _RewardDialogContent(
       children: [
         PSImg(name: 'ps_award_top_bg', width: 345.w, height: 74.h),
         SizedBox(height: 17.h),
@@ -2992,6 +3113,7 @@ class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
                   SizedBox(height: 19.h),
                   ParticleButton(
                     onTap: () async {
+                      if (_claimStarted) return;
                       ps_event_fire('double_pop_c', {
                         'pop_from': widget.type == .quiz
                             ? 'quiz'
@@ -3006,33 +3128,17 @@ class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
                         PSPigAds().ps_showAd(
                           context,
                           adRewardPod_idName(),
-                          onCacheResponse: (onCacheResponse) async {
-                            Navigator.pop(context, 1);
-                          },
-                          adDidClosed: (adDidClosed) async {
-                            Navigator.pop(context, 1);
-                            await PSLocalProvider.instance.updatedouble(
-                              PSLocalProvider.instance.ps_dolas_numberName,
-                              widget.award,
-                            );
-                            if (!context.mounted) return;
-                            context.showAutoDismissDialog(
-                              context: context,
-                              child: PSPoGetAwardDog(award: widget.award),
-                            );
+                          onCacheResponse: (_) => _dismissRewardDialog(1),
+                          adDidClosed: (completed) async {
+                            if (!completed) {
+                              _dismissRewardDialog(1);
+                              return;
+                            }
+                            await _completeReward();
                           },
                         );
                       } else {
-                        Navigator.pop(context, 1);
-                        await PSLocalProvider.instance.updatedouble(
-                          PSLocalProvider.instance.ps_dolas_numberName,
-                          widget.award,
-                        );
-                        if (!context.mounted) return;
-                        context.showAutoDismissDialog(
-                          context: context,
-                          child: PSPoGetAwardDog(award: widget.award),
-                        );
+                        await _completeReward();
                       }
                     },
                     child: Container(
@@ -3059,6 +3165,11 @@ class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
             ),
           ],
         ),
+        if (!widget.isGuide && _showRewardBanner)
+          _FortuneRewardBanner(
+            type: widget.type,
+            rewardStage: 0,
+          ),
         SizedBox(height: 16.h),
         ParticleButton(
           child: SizedBox(
@@ -3074,6 +3185,7 @@ class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
             ),
           ),
           onTap: () {
+            if (_claimInProgress) return;
             ps_event_fire('double_pop_close', {
               'pop_from': widget.type == .quiz
                   ? 'quiz'
@@ -3085,15 +3197,11 @@ class PSPopAwardToolDialogState extends State<PSPopAwardToolDialog>
               PSPigAds().ps_showAd(
                 context,
                 adIntPod_idName(),
-                onCacheResponse: (onCacheResponse) {
-                  Navigator.pop(context, 0);
-                },
-                adDidClosed: (adDidClosed) {
-                  Navigator.pop(context, 0);
-                },
+                onCacheResponse: (_) => _dismissRewardDialog(0),
+                adDidClosed: (_) => _dismissRewardDialog(0),
               );
             } else {
-              Navigator.pop(context, 0);
+              _dismissRewardDialog(0);
             }
           },
         ),
@@ -3781,10 +3889,24 @@ class PSPopWheelAwaradDialog extends StatefulWidget {
 }
 
 class PSPopWheelAwaradDialogState extends State<PSPopWheelAwaradDialog>
-    with SingleTickerProviderStateMixin {
+    with
+        SingleTickerProviderStateMixin,
+        _RewardDialogClaim<PSPopWheelAwaradDialog> {
   late final AnimationController _controller;
 
   int row = 0;
+
+  double _rewardAmount(int stage) =>
+      stage == 1 ? widget.award : widget.award * 2;
+
+  Future<void> _completeReward() {
+    final provider = PSLocalProvider.instance;
+    return _grantReward(
+      provider.ps_pig_level_indexName,
+      provider.ps_pig_level_index + _rewardAmount(provider.ps_pig_level),
+      widget.award,
+    );
+  }
 
   @override
   void initState() {
@@ -3812,11 +3934,11 @@ class PSPopWheelAwaradDialogState extends State<PSPopWheelAwaradDialog>
 
   @override
   Widget build(BuildContext context) {
+    final rewardStage = PSLocalProvider.instance.ps_pig_level;
     return SizedBox(
       width: 0.width(context),
       height: 0.height(context),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+      child: _RewardDialogContent(
         children: [
           SizedBox(
             width: 323,
@@ -4049,6 +4171,7 @@ class PSPopWheelAwaradDialogState extends State<PSPopWheelAwaradDialog>
           SizedBox(height: 20.h),
           ParticleButton(
             onTap: () {
+              if (_claimStarted) return;
               ps_event_fire('double_pop_c', {
                 'pop_from': widget.type == .quiz
                     ? 'quiz'
@@ -4059,34 +4182,13 @@ class PSPopWheelAwaradDialogState extends State<PSPopWheelAwaradDialog>
               PSPigAds().ps_showAd(
                 context,
                 adRewardPod_idName(),
-                onCacheResponse: (onCacheResponse) async {
-                  Navigator.pop(context, 1);
-                },
-                adDidClosed: (adDidClosed) async {
-                  Navigator.pop(context, 1);
-                  if (PSLocalProvider.instance.ps_pig_level == 1) {
-                    await PSLocalProvider.instance.updatedouble(
-                      PSLocalProvider.instance.ps_pig_level_indexName,
-                      (widget.award * 1.0) +
-                          PSLocalProvider.instance.ps_pig_level_index,
-                    );
-                    if (!context.mounted) return;
-                    context.showAutoDismissDialog(
-                      context: context,
-                      child: PSPoGetAwardDog(award: widget.award),
-                    );
-                  } else {
-                    await PSLocalProvider.instance.updatedouble(
-                      PSLocalProvider.instance.ps_pig_level_indexName,
-                      (widget.award * 2.0) +
-                          PSLocalProvider.instance.ps_pig_level_index,
-                    );
-                    if (!context.mounted) return;
-                    context.showAutoDismissDialog(
-                      context: context,
-                      child: PSPoGetAwardDog(award: widget.award),
-                    );
+                onCacheResponse: (_) => _dismissRewardDialog(1),
+                adDidClosed: (completed) async {
+                  if (!completed) {
+                    _dismissRewardDialog(1);
+                    return;
                   }
+                  await _completeReward();
                 },
               );
             },
@@ -4116,6 +4218,7 @@ class PSPopWheelAwaradDialogState extends State<PSPopWheelAwaradDialog>
             textColor: '#F1EFB2'.color(),
             fontSize: 20,
             onPressed: () {
+              if (_claimInProgress) return;
               ps_event_fire('double_pop_close', {
                 'pop_from': widget.type == .quiz
                     ? 'quiz'
@@ -4127,17 +4230,17 @@ class PSPopWheelAwaradDialogState extends State<PSPopWheelAwaradDialog>
                 PSPigAds().ps_showAd(
                   context,
                   adIntPod_idName(),
-                  onCacheResponse: (onCacheResponse) {
-                    Navigator.pop(context, 0);
-                  },
-                  adDidClosed: (adDidClosed) {
-                    Navigator.pop(context, 0);
-                  },
+                  onCacheResponse: (_) => _dismissRewardDialog(0),
+                  adDidClosed: (_) => _dismissRewardDialog(0),
                 );
               } else {
-                Navigator.pop(context, 0);
+                _dismissRewardDialog(0);
               }
             },
+          ),
+          _FortuneRewardBanner(
+            type: widget.type,
+            rewardStage: rewardStage,
           ),
         ],
       ),
@@ -4725,7 +4828,8 @@ class PSPopCunCashDogState extends State<PSPopCunCashDog>
 // 获取收益
 class PSPoGetAwardDog extends StatefulWidget {
   final double award;
-  PSPoGetAwardDog({super.key, required this.award});
+  final int? pigLevel;
+  PSPoGetAwardDog({super.key, required this.award, this.pigLevel});
 
   @override
   State<PSPoGetAwardDog> createState() => PSPoGetAwardDogState();
@@ -4755,6 +4859,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
 
   @override
   Widget build(BuildContext context) {
+    final level = widget.pigLevel ?? PSLocalProvider.instance.ps_pig_level;
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SizedBox(
@@ -4773,7 +4878,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
               child: Row(
                 mainAxisAlignment: .center,
                 children: [
-                  if (PSLocalProvider.instance.ps_pig_level == 0)
+                  if (level == 0)
                     PSGradientStrokeText(
                       text: PSLocale.tr("My Account:") + " ",
                       gradientColors: ['#FFFFFF'.color(), '#FFF47F'.color()],
@@ -4781,7 +4886,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                       height: 57,
                       fontSize: 22,
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 0)
+                  if (level == 0)
                     Flexible(
                       child: PSGradientNumberRoller(
                         value: PSLocalProvider.instance.ps_dolas_number,
@@ -4793,8 +4898,8 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                         decimalPlaces: 2,
                       ),
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 1 ||
-                      PSLocalProvider.instance.ps_pig_level == 2)
+                  if (level == 1 ||
+                      level == 2)
                     PSGradientStrokeText(
                       text: PSLocale.tr("Pending Amount:"),
                       gradientColors: ['#FFFFFF'.color(), '#FFF47F'.color()],
@@ -4802,11 +4907,11 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                       height: 57,
                       fontSize: 18,
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 1 ||
-                      PSLocalProvider.instance.ps_pig_level == 2)
+                  if (level == 1 ||
+                      level == 2)
                     SizedBox(width: 8),
-                  if (PSLocalProvider.instance.ps_pig_level == 1 ||
-                      PSLocalProvider.instance.ps_pig_level == 2)
+                  if (level == 1 ||
+                      level == 2)
                     Flexible(
                       child: PSGradientNumberRoller(
                         value: PSLocalProvider.instance.ps_dolas_number,
@@ -4833,7 +4938,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
               child: Column(
                 children: [
                   SizedBox(height: 18),
-                  if (PSLocalProvider.instance.ps_pig_level == 0)
+                  if (level == 0)
                     PSStrokeText(
                       text: PSLocale.tr("Earned {p0}", {
                         'p0': PSLocale.money(widget.award),
@@ -4844,7 +4949,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                       skWidth: 2,
                       skColor: '#1D0808'.color(),
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 0)
+                  if (level == 0)
                     SizedBox(
                       width: 111,
                       height: 109,
@@ -4854,7 +4959,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                         _controller,
                       ),
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 1)
+                  if (level == 1)
                     PSStrokeText(
                       text: PSLocale.tr("Earned X{p0} Daimond", {
                         'p0': widget.award,
@@ -4865,7 +4970,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                       skWidth: 2,
                       skColor: '#1D0808'.color(),
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 1)
+                  if (level == 1)
                     SizedBox(
                       width: 111,
                       height: 109,
@@ -4875,7 +4980,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                         _controller,
                       ),
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 2)
+                  if (level == 2)
                     PSStrokeText(
                       text: PSLocale.tr("Earned X{p0} Gold", {
                         'p0': widget.award,
@@ -4886,7 +4991,7 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                       skWidth: 2,
                       skColor: '#1D0808'.color(),
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 2)
+                  if (level == 2)
                     SizedBox(
                       width: 111,
                       height: 109,
@@ -4897,15 +5002,15 @@ class PSPoGetAwardDogState extends State<PSPoGetAwardDog>
                       ),
                     ),
                   SizedBox(height: 11),
-                  if (PSLocalProvider.instance.ps_pig_level == 1 ||
-                      PSLocalProvider.instance.ps_pig_level == 2)
+                  if (level == 1 ||
+                      level == 2)
                     PSText(
                       text: 'X${widget.award}',
                       size: 24,
                       color: '#16E927'.color(),
                       weight: FontWeight.w900,
                     ),
-                  if (PSLocalProvider.instance.ps_pig_level == 0)
+                  if (level == 0)
                     PSText(
                       text: '+${PSLocale.money(widget.award)}',
                       size: 24,

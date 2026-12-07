@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_tba_info/flutter_tba_info.dart';
 import 'package:piggywalletspinearn/PSTool/ps_extension_help.dart';
 
+import 'ps_analytics_outbox.dart';
 
 void ps_session_fire() async {
   var baseBody = await PSRequestHelpers().baseBody();
@@ -18,10 +20,16 @@ void ps_ad_fire(Map<String, dynamic> body) async {
 }
 
 void ps_event_fire(String name, Map<String, dynamic> body) async {
-  var baseBodys = await PSRequestHelpers().baseBody();
-  baseBodys["infima"] = name;
-  baseBodys['hermetic'] = body;
-  PSRequestHelpers().post(baseBodys, 0);
+  try {
+    final eventBody = jsonDecode(jsonEncode(body));
+    final request = PSRequestHelpers();
+    final baseBody = await request.baseBody();
+    baseBody['infima'] = name;
+    baseBody['hermetic'] = eventBody;
+    await request.post(baseBody, 0);
+  } catch (error) {
+    'Could not prepare analytics event: ${error.runtimeType}'.log();
+  }
 }
 
 void ps_install_fire() async {
@@ -54,11 +62,13 @@ class PSRequestHelpers {
   static String cloak_Url =
       "https://actress.piggywalletspinfunpro.com/rueful/gloomy";
 
-  // static String tba_event_Url =
-  //     "https://test-appian.piggywalletspinfunpro.com/sextet/tiresome/youth";
+  static String tba_event_Url_debug =
+      "https://test-appian.piggywalletspinfunpro.com/sextet/tiresome/youth";
 
-  static String tba_event_Url =
+  static String tba_event_Url_release =
       "https://appian.piggywalletspinfunpro.com/thrust/herschel/kochab";
+
+  static String tba_event_Url = kDebugMode ? tba_event_Url_debug : tba_event_Url_release;
 
   final Map<String, String> normalHeader = {
     'Content-Type': 'application/json',
@@ -67,6 +77,25 @@ class PSRequestHelpers {
   Map<String, String> eventHeader = {
     'Content-Type': 'application/json',
   };
+
+  late final _eventOutbox = PSAnalyticsOutbox(
+    send: (url, headers, body) => _postEncoded(url, headers, body, 'event'),
+    shouldRetry: (body) {
+      try {
+        return switch (jsonDecode(body)) {
+          {'infima': 'fa_impression' || 'fa_click'} => false,
+          _ => true,
+        };
+      } on FormatException {
+        return true;
+      }
+    },
+    onStorageError: (error) =>
+        'Could not save or read pending analytics events: ${error.runtimeType}'
+            .log(),
+  );
+
+  void startEventRetry() => _eventOutbox.start();
 
   Future<dynamic> getCloak() async {
     var url = Uri.parse("${cloak_Url}?cab=${await FlutterTbaInfo.instance.getBundleId()}&afghan=sarasota&merry=${await FlutterTbaInfo.instance.getAppVersion()}&archaic=${DateTime.now().millisecondsSinceEpoch}");
@@ -93,25 +122,62 @@ class PSRequestHelpers {
     } else {
       eventName = "ad";
     }
-    var url = Uri.parse(
-        "${tba_event_Url}");
-    "upload event [${eventName}] url ${url} \n ${data}".log();
     try {
-      var response = await http.post(
-        url,
-        headers: eventHeader,
-        body: jsonEncode(data),
-      );
-      print("upload event [${eventName}] success ${response.body}");
-      // "upload event [${eventName}] success ${response.body}".log();
-      return _handleResponse(response);
+      final url = Uri.parse(tba_event_Url);
+      final headers = Map<String, String>.of(eventHeader);
+      final body = jsonEncode(data);
+      return type == 0
+          ? await _eventOutbox.send(url, headers, body)
+          : await _postEncoded(url, headers, body, eventName);
     } catch (e) {
-      "upload event [${eventName}] faild error $e".log();
-      // throw Exception('Failed to perform POST request: $e');
+      "upload event [$eventName] faild error $e".log();
     }
   }
 
-  dynamic _handleResponse(http.Response response) {
+  Future<String?> _postEncoded(
+    Uri url,
+    Map<String, String> headers,
+    String body,
+    String eventName,
+  ) async {
+    "upload event [$eventName] url $url \n $body".log();
+    try {
+      final response = eventName == 'event'
+          ? await _postEventWithDeadline(url, headers, body)
+          : await http.post(url, headers: headers, body: body);
+      final result = _handleResponse(response);
+      'upload event [$eventName] success $result'.log();
+      return result;
+    } catch (error) {
+      'upload event [$eventName] faild error $error'.log();
+      return null;
+    }
+  }
+
+  Future<http.Response> _postEventWithDeadline(
+    Uri url,
+    Map<String, String> headers,
+    String body,
+  ) async {
+    final abort = Completer<void>();
+    final request = http.AbortableRequest('POST', url, abortTrigger: abort.future)
+      ..headers.addAll(headers)
+      ..body = body;
+    final client = http.Client();
+    try {
+      return await client.send(request).then(http.Response.fromStream).timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          abort.complete();
+          throw TimeoutException('Analytics event request timed out');
+        },
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  String _handleResponse(http.Response response) {
     if (response.statusCode == 200 || response.statusCode == 201) {
       return response.body;
     } else {

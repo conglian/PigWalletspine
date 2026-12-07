@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:gs152webkit/gs152webkit.dart';
@@ -9,30 +10,47 @@ class PSWebkitview extends StatefulWidget {
   final String url;
   final String title;
 
-  const PSWebkitview({super.key, required this.url, required this.title});
+  /// 外部应用打开成功且宿主经历离开前台、回到前台后触发。
+  final VoidCallback? onExternalReturn;
+
+  const PSWebkitview({
+    super.key,
+    required this.url,
+    required this.title,
+    this.onExternalReturn,
+  });
 
   @override
   State<PSWebkitview> createState() => _PSWebkitviewState();
 }
 
-class _PSWebkitviewState extends State<PSWebkitview> {
+class _PSWebkitviewState extends State<PSWebkitview>
+    with WidgetsBindingObserver {
+  static const _externalDepartureWindow = Duration(seconds: 3);
   late final WebViewController _controller;
   final String TAG = "PSWebkitview";
+  Timer? _externalDepartureTimer;
+  Object? _externalLaunch;
+  bool _externalOpened = false;
+  bool _leftApp = false;
 
   @override
   void initState() {
     super.initState();
+    if (widget.onExternalReturn != null) {
+      WidgetsBinding.instance.addObserver(this);
+    }
 
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onNavigationRequest: (NavigationRequest request) async {
+          onNavigationRequest: (NavigationRequest request) {
             final url = request.url;
             "$TAG intercept: $url".log();
 
             if (navRedirect(url)) {
-              urlJump(url);
+              unawaited(urlJump(url));
               return NavigationDecision.prevent; // 拦截特殊 scheme，不加载
             }
 
@@ -43,17 +61,63 @@ class _PSWebkitviewState extends State<PSWebkitview> {
       ..loadRequest(Uri.parse(widget.url));
   }
 
-  urlJump(String url) async {
+  @override
+  void dispose() {
+    _externalDepartureTimer?.cancel();
+    if (widget.onExternalReturn != null) {
+      WidgetsBinding.instance.removeObserver(this);
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_externalLaunch == null) return;
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _leftApp = true;
+      _externalDepartureTimer?.cancel();
+      _externalDepartureTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      _reportExternalReturn();
+    }
+  }
+
+  void _reportExternalReturn() {
+    if (!_leftApp ||
+        !_externalOpened ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _clearExternalLaunch();
+    widget.onExternalReturn?.call();
+  }
+
+  void _clearExternalLaunch() {
+    _externalDepartureTimer?.cancel();
+    _externalDepartureTimer = null;
+    _externalLaunch = null;
+    _externalOpened = false;
+    _leftApp = false;
+  }
+
+  Future<void> urlJump(String url) async {
+    if (!mounted || _externalLaunch != null) return;
     "$TAG==_jumpNext=canJump:$url=".log();
-    if (url.startsWith("intent://")) {
-      try {
-        // StepWinUtils().parse_android_intent(data: u);
-        Gs152webkit().openBrowser(url.toString());
-      } catch (e) {
-        //
-      }
-    } else {
-      try {
+    final launch = widget.onExternalReturn == null ? null : Object();
+    if (launch != null) {
+      _externalLaunch = launch;
+      // A later, unrelated background transition should not finish this ad.
+      _externalDepartureTimer = Timer(
+        _externalDepartureWindow,
+        _clearExternalLaunch,
+      );
+    }
+    var opened = false;
+    try {
+      if (url.startsWith("intent://")) {
+        opened = await Gs152webkit().openBrowser(url);
+      } else {
         String u_go = url;
         if (u_go.startsWith("market://details?id=")) {
           u_go = u_go.replaceAll(
@@ -61,11 +125,23 @@ class _PSWebkitviewState extends State<PSWebkitview> {
             "https://play.google.com/store/apps/details",
           );
         }
-        launchUrl(Uri.parse(u_go), mode: LaunchMode.externalApplication);
-      } catch (e) {
-        //
+        opened = await launchUrl(
+          Uri.parse(u_go),
+          mode: LaunchMode.externalApplication,
+        );
       }
+    } catch (_) {
+      // Keep the WebView open when the device cannot launch the destination.
     }
+    if (!mounted || launch == null || !identical(_externalLaunch, launch)) {
+      return;
+    }
+    if (!opened) {
+      _clearExternalLaunch();
+      return;
+    }
+    _externalOpened = true;
+    _reportExternalReturn();
   }
 
   bool navRedirect(String uuuu) {
