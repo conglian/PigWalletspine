@@ -340,7 +340,7 @@ void main() {
         },
       ]);
       expect(credited, ['clicked-task']);
-      expect(revenueEvents, [0]);
+      expect(revenueEvents, isEmpty);
       final [completed, waitingSibling] = ads.payoutOffers.value;
       expect(completed.taskId, 'clicked-task');
       expect(completed.completed, isTrue);
@@ -713,7 +713,7 @@ void main() {
     expect(attempts, [('reward-task', 0, 2.5), ('reward-task', 0, 2.5)]);
     expect(credits, 1);
     expect(completionCount(), 1);
-    expect(revenues(), [12.5]);
+    expect(revenues(), [12.5, 12.5]);
   });
 
   test('revenue requires an explicit positive confirmed amount', () {
@@ -740,42 +740,52 @@ void main() {
     expect(events, [(PSFortunePlacementEvent.revenue, placement, true, 12.5)]);
   });
 
-  test('FA revenue analytics keeps numeric revenue and its task number', () {
-    final events = <Map<String, dynamic>>[];
-    final previousSink = psFortuneAnalyticsSink;
-    psFortuneAnalyticsSink = (name, fields) =>
-        events.add({'name': name, ...fields});
-    addTearDown(() => psFortuneAnalyticsSink = previousSink);
+  test(
+    'FA revenue analytics keeps positive amounts and tags the placement',
+    () {
+      final events = <Map<String, dynamic>>[];
+      final previousSink = psFortuneAnalyticsSink;
+      psFortuneAnalyticsSink = (name, fields) =>
+          events.add({'name': name, ...fields});
+      addTearDown(() => psFortuneAnalyticsSink = previousSink);
 
-    for (final (placement, popup, amount) in [
-      (PSFortunePlacement.tasks, false, 12.5),
-      (PSFortunePlacement.wheelRewardBanner, false, 2.25),
-      (PSFortunePlacement.homeIcon, false, 0),
-      (PSFortunePlacement.homeIcon, true, 3),
-    ]) {
-      reportPSFortuneEvent(
-        'fa_revenue',
-        placement,
-        popup: popup,
-        revenue: amount,
-      );
-    }
-    expect(events, [
-      {'name': 'fa_revenue', 'task_num': 1, 'revenue': 12.5},
-      {'name': 'fa_revenue', 'task_num': 3, 'revenue': 2.25},
-      {'name': 'fa_revenue', 'task_num': 4, 'revenue': 0},
-      {'name': 'fa_revenue', 'task_num': 5, 'revenue': 3},
-    ]);
-  });
+      for (final (placement, taskNum, amount) in [
+        (PSFortunePlacement.homeIcon, 'home_icon', 3),
+        (PSFortunePlacement.quizIcon, 'quiz_icon', 1),
+        (PSFortunePlacement.wheelIcon, 'wheel_icon', 2),
+        (PSFortunePlacement.tasks, 'cash_task', 12.5),
+        (PSFortunePlacement.wheelRewardBanner, 'quizpop_banner', 2.25),
+        (PSFortunePlacement.quizRewardBanner, 'wheelpop_banner', 5),
+      ]) {
+        reportPSFortuneEvent('fa_revenue', placement, revenue: amount);
+        expect(events.last, {
+          'name': 'fa_revenue',
+          'task_num': taskNum,
+          'revenue': amount,
+        });
+      }
+      for (final amount in [null, 0, -1, double.nan, double.infinity]) {
+        reportPSFortuneEvent(
+          'fa_revenue',
+          PSFortunePlacement.tasks,
+          revenue: amount,
+        );
+      }
+      expect(events, hasLength(6));
+    },
+  );
 
-  test('payout analytics reports the requested task-list count', () {
+  test('payout analytics reports its placement and page attribution', () {
     final events = <String, Map<String, dynamic>>{};
     final previousSink = psFortuneAnalyticsSink;
     psFortuneAnalyticsSink = (name, fields) => events[name] = fields;
     addTearDown(() => psFortuneAnalyticsSink = previousSink);
 
     for (final name in [
+      'fa_request',
       'fa_return',
+      'fa_return_fail',
+      'fa_chance',
       'fa_impression',
       'fa_click',
       'fa_task_complete',
@@ -784,17 +794,19 @@ void main() {
       reportPSFortuneEvent(
         name,
         PSFortunePlacement.tasks,
-        payoutTaskCount: 2,
         revenue: name == 'fa_revenue' ? 0.45 : null,
       );
     }
 
     expect(events, {
-      'fa_return': {'task_num': 2},
-      'fa_impression': {'task_num': 2, 'page': 'cash'},
-      'fa_click': {'task_num': 2},
-      'fa_task_complete': {'task_num': 2},
-      'fa_revenue': {'task_num': 2, 'revenue': 0.45},
+      'fa_request': {'task_num': 'cash_task'},
+      'fa_return': {'task_num': 'cash_task'},
+      'fa_return_fail': <String, dynamic>{},
+      'fa_chance': <String, dynamic>{},
+      'fa_impression': {'task_num': 'cash_task', 'page': 'cash'},
+      'fa_click': {'task_num': 'cash_task', 'page': 'cash'},
+      'fa_task_complete': {'task_num': 'cash_task', 'page': 'cash'},
+      'fa_revenue': {'task_num': 'cash_task', 'revenue': 0.45},
     });
   });
 }

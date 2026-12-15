@@ -560,6 +560,13 @@ void main() {
         cacheDirectory: () async => directory,
         logger: _RecordingLog(),
       );
+      const placement = PSFortunePlacement.homeIcon;
+      final revenues = <num?>[];
+      ads.setEventReporter((event, source, {required popup, revenue}) {
+        if (event == PSFortunePlacementEvent.revenue && source == placement) {
+          revenues.add(revenue);
+        }
+      });
       await ads.prefetch(
         headers: headers,
         isOrganicUser: true,
@@ -579,7 +586,10 @@ void main() {
           'music': 'updated-task-id',
           'dirt': nextLandingPage,
         };
-        final status = await ads.queryIconTaskStatus('original-task-id');
+        final status = await ads.queryIconTaskStatus(
+          'original-task-id',
+          placement: placement,
+        );
         expect(status!.completed, expectedCompleted);
         expect(status.nextTaskId, 'updated-task-id');
         expect(status.nextLandingPage, Uri.parse(nextLandingPage));
@@ -590,7 +600,11 @@ void main() {
       expect(pending!.nextTaskId, isNull);
       expect(pending.nextLandingPage, isNull);
       task = {'type': '1', 'mobile': 15};
-      expect(await ads.queryIconTaskStatus('updated-task-id'), isNull);
+      expect(
+        await ads.queryIconTaskStatus('updated-task-id', placement: placement),
+        isNull,
+      );
+      expect(revenues, [15, 15, 15]);
 
       final charge = adapter.requests
           .where((request) => request.uri.path == '/api/charge')

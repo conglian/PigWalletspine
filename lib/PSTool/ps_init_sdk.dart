@@ -29,7 +29,11 @@ import '../PSModel/PSNumberModel.dart';
 import 'PSFortuneAds.dart';
 import 'ps_WebKitView.dart';
 import 'ps_adjust_deep_link.dart';
+import 'ps_ad_group_analytics.dart';
+import 'ps_ad_remote_config.dart';
+import 'ps_adjust_gameplay.dart';
 import 'ps_fortune_analytics.dart';
+import 'ps_fortune_config.dart';
 import 'ps_fortune_landing.dart';
 import 'ps_fortune_reward_config.dart';
 import 'PSLocale.dart';
@@ -59,11 +63,16 @@ class PSSDKHelpers {
 
   static const _toponChannelKey = 'ps_topon_channel';
   static const _attributionTimeout = Duration(seconds: 2);
+  static const _remoteConfigTimeout = Duration(seconds: 10);
   static const _adjustDeepLinkEvents = EventChannel(
     'com.piggywallet.spinfun.pro/adjust_deeplinks',
   );
   PSToponChannel? _toponChannel;
   bool _toponChannelUpdatesEnabled = false;
+  Future<void> _toponChannelUpdate = Future<void>.value();
+  PSToponChannel? _adConfigChannel;
+  FirebaseRemoteConfig? _adRemoteConfig;
+  PSAdRemoteConfig? _activeAdRemote;
   bool _fortuneAdsPrefetchStarted = false;
   StreamSubscription<dynamic>? _adjustDeepLinkSubscription;
   int _latestDirectAdjustLink = 0;
@@ -91,9 +100,12 @@ class PSSDKHelpers {
       _fortuneAdsPrefetchStarted = true;
       unawaited(_prefetchFortuneAds(adjustReady, firebaseReady));
     }
-    _initCloudx();
+    final adDependenciesReady = Future.wait<void>([
+      firebaseReady,
+      _initCloudx(),
+    ]).then<void>((_) {}).timeout(_remoteConfigTimeout, onTimeout: () {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_initTopon(adjustReady));
+      unawaited(_initTopon(adjustReady, adDependenciesReady));
     });
   }
 
@@ -106,6 +118,8 @@ class PSSDKHelpers {
       final ads = PSFortuneAds.instance;
       // 先注册发奖回调，再启动预取，以便恢复已确认的待发奖励。
       ads.setRewardHandler(grantPSFortuneLandingReward);
+      await firebaseReady;
+      final config = await _loadFortuneConfig();
       var headers = await FortuneAdsHeaders.fromDevice(
         fallbackCountryCode: PSLocale.current.country,
       );
@@ -126,36 +140,22 @@ class PSSDKHelpers {
 
       final initiallyOrganic = await isOrganicUser;
       final provider = PSLocalProvider.instance;
-      final rewardConfig = PSFortuneRewardConfig.instance;
       await ads.prefetch(
         headers: headers,
         isOrganicUser: initiallyOrganic,
         isNewUser: provider.isFortuneFirstDay(),
-        payoutTaskCount: rewardConfig.taskNum,
-        currentTargeting: (placement) async {
-          if (placement == PSFortunePlacement.tasks) {
-            await firebaseReady.timeout(
-              const Duration(seconds: 10),
-              onTimeout: () {},
-            );
-          }
+        payoutTaskCount: config.taskNum,
+        currentTargeting: (_) {
           final channel = _toponChannel;
           return (
             isOrganicUser: channel == null
                 ? initiallyOrganic
                 : channel == PSToponChannel.organic,
             isNewUser: provider.isFortuneFirstDay(),
-            payoutTaskCount: rewardConfig.taskNum,
+            payoutTaskCount: config.taskNum,
           );
         },
-        placements: const [
-          PSFortunePlacement.homeIcon,
-          PSFortunePlacement.quizIcon,
-          PSFortunePlacement.wheelIcon,
-          PSFortunePlacement.wheelRewardBanner,
-          PSFortunePlacement.quizRewardBanner,
-          PSFortunePlacement.tasks,
-        ],
+        placements: config.placements,
       );
     } catch (error) {
       unawaited(
@@ -166,6 +166,25 @@ class PSSDKHelpers {
         }),
       );
     }
+  }
+
+  Future<PSFortuneConfig> _loadFortuneConfig() async {
+    const key = PSFortuneConfig.remoteKey;
+    String? remoteValue;
+    try {
+      final value = FirebaseRemoteConfig.instance.getValue(key);
+      if (value.source == ValueSource.valueRemote) {
+        remoteValue = value.asString();
+      }
+    } catch (error) {
+      'app firebase remoteconfig $key error ${error.runtimeType}'.log();
+    }
+    final config = await PSFortuneConfig.load(remoteValue: remoteValue);
+    debugPrint(
+      '[FortuneAds] $key enabled=${config.placements.map((item) => item.name).join(',')} '
+      'task_num=${config.taskNum}',
+    );
+    return config;
   }
 
   Future<bool> _fortuneAdsOrganicUser(Future<void> adjustReady) async {
@@ -183,36 +202,39 @@ class PSSDKHelpers {
     return (_toponChannel ?? cachedChannel) == PSToponChannel.organic;
   }
 
-  void _initCloudx() async {
-    // 可选：启用详细日志（仅用于开发）
-    CloudX.setMinLogLevel(CloudXLogLevel.verbose);
-
-// 使用您的应用密钥初始化
-    sj_cloudx_start = DateTime.now();
-    final result = await CloudX.initialize(appKey: 'INul2RROLF7VbCiviezz5');
-    if (result.success) {
-      ps_event_fire('nskdh_ad_initsuc', {
-        'ad_source_client': 'cloudx',
-        'ad_init_time': DateTime.now()
-            .difference(sj_cloudx_start)
-            .inMilliseconds,
-      });
-      print('CloudX initialized');
-    } else {
-      print('CloudX init failed: ${result.errorCodeName} ${result.message}');
+  Future<void> _initCloudx() async {
+    try {
+      CloudX.setMinLogLevel(CloudXLogLevel.verbose);
+      sj_cloudx_start = DateTime.now();
+      final result = await CloudX.initialize(appKey: 'INul2RROLF7VbCiviezz5');
+      if (result.success) {
+        ps_event_fire('nskdh_ad_initsuc', {
+          'ad_source_client': 'cloudx',
+          'ad_init_time': DateTime.now()
+              .difference(sj_cloudx_start)
+              .inMilliseconds,
+        });
+        'CloudX initialized'.log();
+      } else {
+        'CloudX init failed: ${result.errorCodeName} ${result.message}'.log();
+      }
+    } catch (error) {
+      'CloudX init error: $error'.log();
     }
-
   }
 
-  Future<void> _initTopon(Future<void> adjustReady) async {
+  Future<void> _initTopon(
+    Future<void> adjustReady,
+    Future<void> adDependenciesReady,
+  ) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cachedChannel = PSToponChannel.values.asNameMap()[
-        prefs.getString(_toponChannelKey)
-      ];
+      final cachedChannel = PSToponChannel.values
+          .asNameMap()[prefs.getString(_toponChannelKey)];
       if (_toponChannel == null && cachedChannel == null) {
         await adjustReady.timeout(_attributionTimeout, onTimeout: () {});
       }
+      await adDependenciesReady;
 
       // 先设置全局流量分组，再初始化并加载广告。
       _toponChannelUpdatesEnabled = true;
@@ -226,11 +248,14 @@ class PSSDKHelpers {
       );
       ps_event_fire('nskdh_ad_initsuc', {
         'ad_source_client': 'topon',
-        'ad_init_time': DateTime.now().difference(sj_topon_start).inMilliseconds,
+        'ad_init_time': DateTime.now()
+            .difference(sj_topon_start)
+            .inMilliseconds,
       });
       'topon init Success'.log();
-      PSPigAds().init(inputAd: PSPigAds().psPigAdModel);
+      await _toponChannelUpdate;
       PSPigAds().init_suc = true;
+      _activateAdConfig(start: true);
       ps_session_fire();
       if (PSLocalProvider.instance.ps_install_status == false) {
         ps_install_fire();
@@ -243,15 +268,24 @@ class PSSDKHelpers {
     } catch (error) {
       'topon init error=$error'.log();
       Timer(const Duration(seconds: 1), () {
-        unawaited(_initTopon(adjustReady));
+        unawaited(_initTopon(adjustReady, adDependenciesReady));
       });
     }
   }
 
-  Future<void> _setToponChannel(PSToponChannel channel) async {
-    await ATInitManger.setCustomDataMap(
-      customDataMap: {'channel': channel.name},
-    );
+  Future<void> _setToponChannel(PSToponChannel channel) {
+    final update = _toponChannelUpdate.then((_) async {
+      if (channel == _adConfigChannel) return;
+      await ATInitManger.setCustomDataMap(
+        customDataMap: {'channel': channel.name},
+      );
+      _adConfigChannel = channel;
+      _activateAdConfig();
+    });
+    _toponChannelUpdate = update.catchError((Object error) {
+      'TopOn channel update failed: $error'.log();
+    });
+    return update;
   }
 
   void _recordToponChannel(AdjustAttribution attribution) {
@@ -264,10 +298,36 @@ class PSSDKHelpers {
     _toponChannel = channel;
     unawaited(_saveToponChannel(channel));
     if (_toponChannelUpdatesEnabled) {
-      unawaited(_setToponChannel(channel).catchError((Object error) {
-        'TopOn channel update failed: $error'.log();
-      }));
+      unawaited(_setToponChannel(channel));
     }
+  }
+
+  void _activateAdConfig({bool start = false}) {
+    final ads = PSPigAds();
+    final channel = _adConfigChannel;
+    if (!ads.init_suc || channel == null) return;
+
+    final remote = _adRemoteConfig;
+    final selected = remote == null
+        ? null
+        : PSAdRemoteConfig.select(
+            channel: channel,
+            read: (key) => remote.getValue(key).asString(),
+          );
+    final sameRemote =
+        selected?.key == _activeAdRemote?.key &&
+        selected?.json == _activeAdRemote?.json;
+    if (!start && sameRemote) return;
+    _activeAdRemote = selected;
+    final model = selected?.model ?? PSAdModel.fromJson(ps_defaultAdConfig);
+    ads.psPigAdModel = model;
+    if (selected != null && !sameRemote) {
+      'app firebase remoteconfig selected ${selected.key}'.log();
+      reportPSAdGroup(model);
+    } else if (selected == null) {
+      setPSAdGroupProperties(model);
+    }
+    unawaited(ads.init(inputAd: model));
   }
 
   Future<void> _saveToponChannel(PSToponChannel channel) async {
@@ -345,6 +405,7 @@ class PSSDKHelpers {
       }
     };
     Adjust.initSdk(config);
+    PSAdjustGameplay.instance.sdkReady();
     ps_event_fire('adjust_req', {});
     final attribution = await Adjust.getAttributionWithTimeout(
       _attributionTimeout.inMilliseconds,
@@ -384,16 +445,18 @@ class PSSDKHelpers {
     try {
       try {
         await remoteConfig.ensureInitialized();
+        _adRemoteConfig = remoteConfig;
         await _applyFortuneRewardConfig(remoteConfig);
         await remoteConfig.setConfigSettings(
           RemoteConfigSettings(
-            fetchTimeout: const Duration(seconds: 10),
+            fetchTimeout: _remoteConfigTimeout,
             minimumFetchInterval: const Duration(hours: 1),
           ),
         );
         await remoteConfig.fetchAndActivate();
       } finally {
         // Offline requests can use the last activated copy.
+        _activateAdConfig();
         await _applyFortuneRewardConfig(remoteConfig);
       }
 
@@ -408,22 +471,6 @@ class PSSDKHelpers {
           "app firebase remoteconfig gp152_pig_number data $jsonMap".log();
         } catch (error) {
           print("app firebase remoteconfig gp152_pig_number error ${error}");
-        }
-      }
-
-      final nskdh_ad_config = remoteConfig
-          .getValue('nskdh_ad_config')
-          .asString();
-      if (nskdh_ad_config != '') {
-        try {
-          Map<String, dynamic> jsonMap = json.decode(nskdh_ad_config);
-          PSPigAds().psPigAdModel = PSAdModel.fromJson(jsonMap);
-          if (PSPigAds().init_suc == true) {
-            PSPigAds().init(inputAd: PSPigAds().psPigAdModel);
-          }
-          "app firebase remoteconfig nskdh_ad_config data $jsonMap".log();
-        } catch (error) {
-          print("app firebase remoteconfig nskdh_ad_config error ${error}");
         }
       }
 
@@ -503,25 +550,13 @@ class PSSDKHelpers {
 
   Future<void> _applyFortuneRewardConfig(FirebaseRemoteConfig remote) async {
     const key = PSFortuneRewardConfig.remoteKey;
-    final config = PSFortuneRewardConfig.instance;
-    ValueSource? source;
-    int? remoteTaskNum;
     try {
-      final value = remote.getValue(key);
-      source = value.source;
-      final configuredTaskNum = await config.applyRemote(value.asString());
-      if (source == ValueSource.valueRemote) {
-        remoteTaskNum = configuredTaskNum;
-      }
+      await PSFortuneRewardConfig.instance.applyRemote(
+        remote.getValue(key).asString(),
+      );
     } catch (error) {
       'app firebase remoteconfig $key error ${error.runtimeType}'.log();
     }
-    debugPrint(
-      '[FortuneAds] Firebase $key '
-      'source=${source?.name ?? 'unavailable'} '
-      'remote_task_num=${remoteTaskNum ?? 'unavailable'} '
-      'effective_task_num=${config.taskNum}',
-    );
   }
 
   // 上报收入

@@ -1,11 +1,123 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fixtures/native_ad_test_harness.dart';
 
 void main() {
+  testWidgets(
+    'reports numeric TopOn experiment IDs from the display callback',
+    (tester) async {
+      final ads = await NativeAdTestHarness.mount(
+        tester,
+        topOnInterstitial: true,
+      );
+      const channel = MethodChannel(
+        'com.piggywallet.spinfun.pro/user_properties',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final properties = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        properties.add(call.arguments);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await ads.emitTopOnInterstitial('interstitialAdDidFinishLoading');
+      final request = ads.show('topon_group_int');
+      await tester.pump();
+      expect(ads.shows, ['showInterstitialAd']);
+
+      await ads.emitTopOnInterstitial(
+        'interstitialDidShowSucceed',
+        extras: {'segment_id': 0, 'abtest_id': 48},
+      );
+      expect(properties, [
+        {'topon_SegmentId': '0', 'topon_ABTestId': '48'},
+      ]);
+      await ads.emitTopOnInterstitial('interstitialAdDidClose');
+      expect(request.closeResults, [true]);
+    },
+  );
+
+  testWidgets('tries another cached unit if first candidate is stale', (
+    tester,
+  ) async {
+    final ads = await NativeAdTestHarness.mount(
+      tester,
+      deliverInitialLoadCallbacks: false,
+    );
+    await ads.configure(compare: true);
+    await ads.emit('OnInterstitialLoadedEvent', interstitialId, revenue: 0.2);
+    await ads.emit('OnRewardedLoadedEvent', rewardedId, revenue: 0.1);
+    ads.readyByMethod['isInterstitialReady'] = false;
+
+    final fallback = ads.show('fallback_rv');
+    await tester.pump();
+    expect(ads.readinessChecks, ['isInterstitialReady', 'isRewardedReady']);
+    expect(ads.shows, ['showRewarded']);
+    expect(ads.loads.where((load) => load == 'loadInterstitial'), hasLength(2));
+    await ads.emit('OnRewardedDisplayedEvent', rewardedId);
+    await ads.emit('OnRewardedHiddenEvent', rewardedId);
+    expect(fallback.closeResults, [true]);
+  });
+
+  testWidgets('allows native display to settle after an overlap failure', (
+    tester,
+  ) async {
+    final ads = await NativeAdTestHarness.mount(tester);
+    final attempt = ads.show('overlap_int');
+    await tester.pump();
+    await ads.emit(
+      'OnInterstitialDisplayFailedEvent',
+      interstitialId,
+      error: '4006 / ALREADY_SHOWING',
+    );
+    expect(attempt.closeResults, [false]);
+    expect(ads.manager.canAutoShowOnResume, isFalse);
+
+    final retry = ads.show('after_overlap_rv');
+    await tester.pump();
+    expect(ads.shows, ['showInterstitial']);
+    await tester.pump(const Duration(seconds: 1));
+    expect(ads.shows, ['showInterstitial', 'showRewarded']);
+    await ads.emit('OnRewardedDisplayFailedEvent', rewardedId);
+    expect(retry.closeResults, [false]);
+  });
+
+  testWidgets('sends CloudX tags before both ad loads and clears old tags', (
+    tester,
+  ) async {
+    final ads = await NativeAdTestHarness.mount(tester);
+    ads.adCommands.clear();
+    await ads.configure(groupIds: ['A', 'B']);
+    expect(ads.adCommands.map((call) => call.method), [
+      'setInterstitialExtraParameter',
+      'setRewardedExtraParameter',
+      'loadInterstitial',
+      'loadRewarded',
+    ]);
+    expect(ads.adCommands.take(2).map((call) => call.arguments['key']), [
+      'tags',
+      'tags',
+    ]);
+    expect(ads.adCommands.take(2).map((call) => call.arguments['value']), [
+      ['A', 'B'],
+      ['A', 'B'],
+    ]);
+    await ads.emit('OnInterstitialLoadedEvent', interstitialId);
+    await ads.emit('OnRewardedLoadedEvent', rewardedId);
+    ads.adCommands.clear();
+
+    await ads.configure();
+    expect(ads.adCommands.take(2).map((call) => call.arguments['value']), [
+      null,
+      null,
+    ]);
+  });
+
   testWidgets('rejects overlapping requests while preparing and playing', (
     tester,
   ) async {

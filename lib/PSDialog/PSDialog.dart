@@ -2776,7 +2776,7 @@ class PSPopTipsToolDialogState extends State<PSPopTipsToolDialog>
                 onTap: () {
                   if (widget.adStatus == .adLoadfaild) {
                     Navigator.pop(context, 1);
-                    PSPigAds().init(inputAd: PSPigAds().psPigAdModel);
+                    PSPigAds().retryUnloadedAds();
                   } else if (widget.adStatus == .notWifi) {
                     Navigator.pop(context, 1);
                   } else if (widget.adStatus == .adLimit) {

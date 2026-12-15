@@ -1,5 +1,4 @@
 {
-  "task_num": 1,
   "money_prize": [
     {"first_number": 0, "type": 0, "prize": [5, 10], "end_number": 50},
     {"first_number": 50, "type": 0, "prize": [2, 5], "end_number": 90},

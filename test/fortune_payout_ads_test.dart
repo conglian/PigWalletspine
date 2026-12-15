@@ -92,12 +92,12 @@ void main() {
         logger: _SilentLog(),
       );
       addTearDown(ads.dispose);
-      final completionEvents = <(PSFortunePlacementEvent, num?)>[];
+      final trackingEvents = <(PSFortunePlacementEvent, num?)>[];
       ads.setEventReporter((event, placement, {required popup, revenue}) {
         if (placement == PSFortunePlacement.tasks &&
             (event == PSFortunePlacementEvent.taskComplete ||
                 event == PSFortunePlacementEvent.revenue)) {
-          completionEvents.add((event, revenue));
+          trackingEvents.add((event, revenue));
         }
       });
       final credited = <String>[];
@@ -116,9 +116,19 @@ void main() {
       );
       expect(chargeRequests, isEmpty);
       initialOffer.complete(
-        _payload([_offer('a', target: 3), _offer('b'), _offer('c')]),
+        _payload([
+          _offer('a', target: 3, mobile: 1.25),
+          _offer('b', mobile: 0),
+          _offer('c', mobile: -0.10),
+          _offer('beyond-list-limit', mobile: 2),
+          _offer('invalid-amount', mobile: '3'),
+        ]),
       );
       await startup;
+      expect(trackingEvents, [
+        (PSFortunePlacementEvent.revenue, 1.25),
+        (PSFortunePlacementEvent.revenue, 2),
+      ]);
 
       final first = ads.payoutOffers.value.first;
       expect(ads.payoutOffers.value.map((offer) => offer.taskId), [
@@ -150,7 +160,7 @@ void main() {
       });
       firstStatus.complete(
         _payload([
-          {'music': 'b', 'type': 0},
+          {'music': 'b', 'type': 0, 'mobile': 0.25},
           {'music': 'c', 'type': 1, 'mobile': 0.15},
           {
             'music': 'a-updated',
@@ -190,20 +200,23 @@ void main() {
           _offer('a-updated'),
           _offer('b-updated'),
           _offer('c'),
-          _offer('next'),
+          _offer('next', mobile: 0.75),
         ]),
       );
       await Future.wait([completion, repeatCheck]);
       expect(credited, unorderedEquals(['a', 'c']));
       expect(offerRequests, 2);
       expect(ads.payoutOffers.value.single.rewardId, 'next');
-      expect(completionEvents, [
-        (PSFortunePlacementEvent.taskComplete, null),
+      expect(trackingEvents, [
+        (PSFortunePlacementEvent.revenue, 1.25),
+        (PSFortunePlacementEvent.revenue, 2),
+        (PSFortunePlacementEvent.revenue, 0.25),
         (PSFortunePlacementEvent.revenue, 0.15),
         (PSFortunePlacementEvent.taskComplete, null),
         (PSFortunePlacementEvent.revenue, 0.45),
         (PSFortunePlacementEvent.taskComplete, null),
-        (PSFortunePlacementEvent.revenue, 0),
+        (PSFortunePlacementEvent.taskComplete, null),
+        (PSFortunePlacementEvent.revenue, 0.75),
       ]);
       expect(chargeRequests, hasLength(2));
 
@@ -294,13 +307,14 @@ void main() {
   });
 }
 
-Map<String, Object> _offer(String id, {int target = 1}) => {
+Map<String, Object> _offer(String id, {int target = 1, Object? mobile}) => {
   'master': target,
   'stuff': {
     'animal': 'Task $id',
     'working': 'Search',
     'transiti': 'creative-$id',
     'music': id,
+    'mobile': ?mobile,
     'dirt': 'https://ads.example.test/$id/landing',
     'drive': {
       'anywhere': 'https://ads.example.test/$id/imp',

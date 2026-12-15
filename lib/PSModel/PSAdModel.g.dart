@@ -15,7 +15,9 @@ PSAdModel _$PSAdModelFromJson(Map<String, dynamic> json) => PSAdModel()
       .toList()
   ..nskdh_rv = (json['nskdh_rv'] as List<dynamic>)
       .map((e) => PSAdModellist.fromJson(e as Map<String, dynamic>))
-      .toList();
+      .toList()
+  ..groupName = PSAdModel._readGroupName(json['group_name'])
+  ..groupIds = PSAdModel._readGroupIds(json['group_id']);
 
 Map<String, dynamic> _$PSAdModelToJson(PSAdModel instance) => <String, dynamic>{
   'jcyduijc': instance.jcyduijc,
@@ -23,6 +25,8 @@ Map<String, dynamic> _$PSAdModelToJson(PSAdModel instance) => <String, dynamic>{
   'nskdh_switch': instance.nskdh_switch,
   'nskdh_int': instance.nskdh_int,
   'nskdh_rv': instance.nskdh_rv,
+  'group_name': instance.groupName,
+  'group_id': instance.groupIds,
 };
 
 PSAdModellist _$PSAdModellistFromJson(Map<String, dynamic> json) =>

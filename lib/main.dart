@@ -1,6 +1,7 @@
 import 'PSTool/PSResponsive.dart';
 import 'PSTool/PSLocale.dart';
 import 'PSTool/PSNoticeHelp.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
@@ -11,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:piggywalletspinearn/PSHome/PSHome.dart';
 import 'package:pigwalletspineFK/pigwalletspineFK.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:spine_flutter/spine_flutter.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'PSBase/PSLuanch.dart';
@@ -19,11 +21,15 @@ import 'PSTool/PSFKManger.dart';
 import 'PSTool/PSFortuneAds.dart';
 import 'PSTool/PSNumberHelpers.dart';
 import 'PSTool/PSRankData.dart';
+import 'PSTool/PSTBAEventTool.dart';
 import 'PSTool/ps_LocalProvider.dart';
+import 'PSTool/ps_adjust_gameplay.dart';
+import 'PSTool/ps_daily_stay_time.dart';
 import 'PSTool/ps_extension_help.dart';
 import 'PSTool/ps_fortune_landing.dart';
 import 'PSTool/ps_fortune_reward_config.dart';
 import 'PSTool/ps_init_sdk.dart';
+import 'PSTool/ps_user_properties.dart';
 
 final trigger = PSThresholdTrigger();
 
@@ -107,6 +113,7 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  PSDailyStayTime? _stayTime;
 
   @override
   void initState() {
@@ -114,10 +121,36 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     super.initState();
     PSSDKHelpers().initSDK();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_startStayTime());
+  }
+
+  Future<void> _startStayTime() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      final adjust = PSAdjustGameplay.instance;
+      final tracker = _stayTime = PSDailyStayTime(
+        preferences: preferences,
+        onDayRestored: (seconds) {
+          adjust.setStayTime(seconds);
+          unawaited(PSUserProperties.set({'stay_time': '$seconds'}));
+        },
+        onUpload: (day, seconds) {
+          ps_event_fire('stay_time', {'stay_time': seconds, 'stay_date': day});
+          adjust.reportStayTime(day, seconds);
+          unawaited(PSUserProperties.set({'stay_time': '$seconds'}));
+        },
+      );
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null) tracker.didChangeAppLifecycleState(lifecycle);
+    } catch (error) {
+      debugPrint('Could not start foreground stay time: ${error.runtimeType}');
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _stayTime?.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
       PSFortuneAds.instance.setAppForeground(true);
     } else if (state == AppLifecycleState.hidden ||
@@ -142,6 +175,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stayTime?.dispose();
     super.dispose();
   }
 

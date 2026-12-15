@@ -14,10 +14,6 @@ class PSFortuneRewardConfig {
   Future<void>? _loading;
   List<List<MoneyPrize>> _bundled = const [];
   List<List<MoneyPrize>> _ranges = const [];
-  int _taskNum = 1;
-
-  int get taskNum => _taskNum;
-
   Future<void> ensureLoaded() => _loading ??= _loadBundled();
 
   Future<void> _loadBundled() async {
@@ -30,28 +26,22 @@ class PSFortuneRewardConfig {
             (throw FormatException('Invalid bundled ${_prizeKeys[stage]}')),
     ];
     _ranges = _bundled;
-    _taskNum = _taskCount(json['task_num']);
   }
 
   /// A remote document can override each stage independently of the local copy.
-  /// Returns the configured integer task count before applying the fallback.
-  Future<int?> applyRemote(String value) async {
+  Future<void> applyRemote(String value) async {
     await ensureLoaded();
     Map<String, dynamic> json;
     try {
       json = value.trim().isEmpty ? const {} : _decode(value);
     } on FormatException {
       _ranges = _bundled;
-      _taskNum = 1;
       rethrow;
     }
     _ranges = [
       for (var stage = 0; stage < _prizeKeys.length; stage++)
         _parseRanges(json[_prizeKeys[stage]], stage) ?? _bundled[stage],
     ];
-    final taskNum = json['task_num'];
-    _taskNum = _taskCount(taskNum);
-    return taskNum is int ? taskNum : null;
   }
 
   /// Stages 0, 1 and 2 award cash, diamonds and gold respectively.
@@ -83,8 +73,6 @@ class PSFortuneRewardConfig {
     if (json is Map<String, dynamic>) return json;
     throw const FormatException('Expected a Fortune reward config object');
   }
-
-  static int _taskCount(Object? value) => value is int && value > 0 ? value : 1;
 
   static List<MoneyPrize>? _parseRanges(Object? value, int stage) {
     if (value is! List || value.isEmpty) return null;

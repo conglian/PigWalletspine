@@ -24,6 +24,7 @@ import '../PSTool/PSFortuneAdEntry.dart';
 import '../PSTool/PSFortuneAds.dart';
 import '../PSTool/PSTBAEventTool.dart';
 import '../PSTool/PSQuizPanel.dart';
+import '../PSTool/ps_adjust_gameplay.dart';
 import '../PSTool/ps_extension_help.dart';
 import '../PSTool/ps_img.dart';
 import '../PSTool/ps_stroke_text.dart';
@@ -283,93 +284,7 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
                           left: (343.w - 260.w) * 0.5,
                           top: 240.h,
                           child: ParticleButton(
-                            onTap: () async {
-                              _timer?.cancel();
-                              setState(() {
-                                show_answer = false;
-                              });
-                              _startTimer2();
-                              if (is_quizing) return;
-                              await PSLocalProvider.instance.updateint(
-                                PSLocalProvider.instance.ps_quiz_tap_indexName,
-                                PSLocalProvider.instance.ps_quiz_tap_index + 1,
-                              );
-                              if (current_questions[PSLocalProvider
-                                          .instance
-                                          .ps_quiz_num_index]
-                                      .answer ==
-                                  'a') {
-                                ps_event_fire('answer_true_c', {});
-                                setState(() {
-                                  is_quizing = true;
-                                  anwer_a = true;
-                                  anwer_b = false;
-                                });
-                              } else {
-                                ps_event_fire('answer_wrong_c', {});
-                                setState(() {
-                                  is_quizing = true;
-                                  anwer_a = false;
-                                  anwer_b = true;
-                                });
-                              }
-                              Future.delayed(
-                                Duration(milliseconds: 1000),
-                                () async {
-                                  if (current_questions[PSLocalProvider
-                                              .instance
-                                              .ps_quiz_num_index]
-                                          .answer ==
-                                      'a') {
-                                    quizAnswer();
-                                    await PSLocalProvider.instance.updateint(
-                                      PSLocalProvider
-                                          .instance
-                                          .ps_quiz_all_numName,
-                                      PSLocalProvider.instance.ps_quiz_all_num +
-                                          1,
-                                    );
-                                    Future.delayed(
-                                      Duration(milliseconds: 50),
-                                      () {
-                                        if (PSLocalProvider
-                                                    .instance
-                                                    .ps_quiz_all_num ==
-                                                2 ||
-                                            (PSLocalProvider
-                                                            .instance
-                                                            .ps_quiz_all_num -
-                                                        2) %
-                                                    3 ==
-                                                0) {
-                                          PSLocalProvider.instance.updateint(
-                                            PSLocalProvider
-                                                .instance
-                                                .ps_wheel_numberName,
-                                            PSLocalProvider
-                                                    .instance
-                                                    .ps_wheel_number +
-                                                1,
-                                          );
-                                        }
-                                        PSPigQuizProgressNotificationService.sendToQuizProgressNotification(
-                                          PSLocalProvider
-                                              .instance
-                                              .ps_quiz_all_num,
-                                        );
-                                      },
-                                    );
-                                  } else {
-                                    next_quiz();
-                                  }
-                                  setState(() {
-                                    is_quizing = false;
-                                    anwer_b = false;
-                                    anwer_a = false;
-                                  });
-                                },
-                              );
-                            },
+                            onTap: () => _submitAnswer('a'),
                             child: Container(
                               width: 260.w,
                               height: 58.78.h,
@@ -408,93 +323,7 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
                           left: (343.w - 260.w) * 0.5,
                           top: 320.h,
                           child: ParticleButton(
-                            onTap: () async {
-                              _timer?.cancel();
-                              setState(() {
-                                show_answer = false;
-                              });
-                              _startTimer2();
-                              if (is_quizing) return;
-                              await PSLocalProvider.instance.updateint(
-                                PSLocalProvider.instance.ps_quiz_tap_indexName,
-                                PSLocalProvider.instance.ps_quiz_tap_index + 1,
-                              );
-                              if (current_questions[PSLocalProvider
-                                          .instance
-                                          .ps_quiz_num_index]
-                                      .answer ==
-                                  'b') {
-                                ps_event_fire('answer_true_c', {});
-                                setState(() {
-                                  is_quizing = true;
-                                  anwer_b = true;
-                                  anwer_a = false;
-                                });
-                              } else {
-                                ps_event_fire('answer_wrong_c', {});
-                                setState(() {
-                                  is_quizing = true;
-                                  anwer_b = false;
-                                  anwer_a = true;
-                                });
-                              }
-                              Future.delayed(
-                                Duration(milliseconds: 1000),
-                                () async {
-                                  if (current_questions[PSLocalProvider
-                                              .instance
-                                              .ps_quiz_num_index]
-                                          .answer ==
-                                      'b') {
-                                    quizAnswer();
-                                    await PSLocalProvider.instance.updateint(
-                                      PSLocalProvider
-                                          .instance
-                                          .ps_quiz_all_numName,
-                                      PSLocalProvider.instance.ps_quiz_all_num +
-                                          1,
-                                    );
-                                    Future.delayed(
-                                      Duration(milliseconds: 50),
-                                      () {
-                                        if (PSLocalProvider
-                                                    .instance
-                                                    .ps_quiz_all_num ==
-                                                2 ||
-                                            (PSLocalProvider
-                                                            .instance
-                                                            .ps_quiz_all_num -
-                                                        2) %
-                                                    3 ==
-                                                0) {
-                                          PSLocalProvider.instance.updateint(
-                                            PSLocalProvider
-                                                .instance
-                                                .ps_wheel_numberName,
-                                            PSLocalProvider
-                                                    .instance
-                                                    .ps_wheel_number +
-                                                1,
-                                          );
-                                        }
-                                        PSPigQuizProgressNotificationService.sendToQuizProgressNotification(
-                                          PSLocalProvider
-                                              .instance
-                                              .ps_quiz_all_num,
-                                        );
-                                      },
-                                    );
-                                  } else {
-                                    next_quiz();
-                                  }
-                                  setState(() {
-                                    is_quizing = false;
-                                    anwer_b = false;
-                                    anwer_a = false;
-                                  });
-                                },
-                              );
-                            },
+                            onTap: () => _submitAnswer('b'),
                             child: Container(
                               width: 260.w,
                               height: 58.78.h,
@@ -612,6 +441,59 @@ class _PSPigQuiztate extends State<PSPigQuiz> with TickerProviderStateMixin {
         ],
       ),
     );
+  }
+
+  Future<void> _submitAnswer(String choice) async {
+    if (is_quizing) return;
+    final provider = PSLocalProvider.instance;
+    final answer = current_questions[provider.ps_quiz_num_index].answer;
+    final correct = choice == answer;
+    _timer?.cancel();
+    setState(() {
+      show_answer = false;
+      is_quizing = true;
+      anwer_a = answer == 'a';
+      anwer_b = answer == 'b';
+    });
+    _startTimer2();
+    try {
+      await provider.updateint(
+        provider.ps_quiz_tap_indexName,
+        provider.ps_quiz_tap_index + 1,
+      );
+      ps_event_fire(correct ? 'answer_true_c' : 'answer_wrong_c', {});
+
+      if (correct) {
+        final count = provider.ps_quiz_all_num + 1;
+        if (await provider.updateint(provider.ps_quiz_all_numName, count)) {
+          PSAdjustGameplay.instance.reportCorrectAnswer(count);
+        }
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (mounted) unawaited(quizAnswer());
+        Future<void>.delayed(const Duration(milliseconds: 50), () {
+          if ((count - 2) % 3 == 0) {
+            provider.updateint(
+              provider.ps_wheel_numberName,
+              provider.ps_wheel_number + 1,
+            );
+          }
+          PSPigQuizProgressNotificationService.sendToQuizProgressNotification(
+            count,
+          );
+        });
+      } else {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (mounted) unawaited(next_quiz());
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          is_quizing = false;
+          anwer_b = false;
+          anwer_a = false;
+        });
+      }
+    }
   }
 
   // 答对展示后续逻辑

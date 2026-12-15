@@ -256,7 +256,7 @@ class _PSFortuneAdEntryState extends State<PSFortuneAdEntry>
       reportPSFortuneEvent('fa_click', creative.placement);
       final popup = creative.placement.isIcon ? creative.popupImageBytes : null;
       if (popup != null) {
-        reportPSFortuneEvent('fa_chance', creative.placement, popup: true);
+        reportPSFortuneEvent('fa_chance', creative.placement);
         final accepted = await showPSFortuneOfferDialog(
           context,
           imageBytes: popup,
@@ -264,16 +264,12 @@ class _PSFortuneAdEntryState extends State<PSFortuneAdEntry>
           onImpression: () {
             if (!mounted) return;
             if (ads.claimFirstImpression(creative.placement, popup: true)) {
-              reportPSFortuneEvent(
-                'fa_impression',
-                creative.placement,
-                popup: true,
-              );
+              reportPSFortuneEvent('fa_impression', creative.placement);
             }
           },
         );
         if (!accepted) return;
-        reportPSFortuneEvent('fa_click', creative.placement, popup: true);
+        reportPSFortuneEvent('fa_click', creative.placement);
         if (!_canContinueFrom(route)) return;
       }
 

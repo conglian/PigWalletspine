@@ -9,7 +9,6 @@ void main() {
     () async {
       final config = PSFortuneRewardConfig();
       await config.ensureLoaded();
-      expect(config.taskNum, 1);
 
       for (final (stage, value, min, max) in [
         (0, 0.0, 5, 10),
@@ -43,12 +42,11 @@ void main() {
   );
 
   test(
-    'remote values replace valid stages and missing task count defaults to one',
+    'remote values replace valid stages and malformed values use bundled rewards',
     () async {
       final config = PSFortuneRewardConfig();
       await config.applyRemote('''
     {
-      "task_num": 3,
       "money_prize": [
         {"first_number": 0, "end_number": 100, "type": 0, "prize": [44, 44]}
       ],
@@ -60,25 +58,17 @@ void main() {
       ]
     }
     ''');
-      expect(config.taskNum, 3);
       for (final (stage, amount) in [(0, 44), (1, 7), (2, 4)]) {
         expect(config.rewardForStage(stage, balance: 1, progress: 1), amount);
       }
 
       await expectLater(config.applyRemote('invalid'), throwsFormatException);
-      expect(config.taskNum, 1);
       expect(
         config.rewardForStage(0, balance: 1, progress: 1),
         inInclusiveRange(5, 10),
       );
-      expect(await config.applyRemote('{"task_num":2}'), 2);
-      expect(config.taskNum, 2);
-      expect(await config.applyRemote('{"task_num":0}'), 0);
-      expect(config.taskNum, 1);
-      expect(await config.applyRemote(''), isNull);
-      expect(config.taskNum, 1);
+      await config.applyRemote('');
       await config.applyRemote('{"gold_prize":[{"prize":[4,3]}]}');
-      expect(config.taskNum, 1);
       expect(
         config.rewardForStage(2, balance: 1, progress: 1),
         inInclusiveRange(1, 2),

@@ -237,10 +237,10 @@ packages:
     dependency: "direct main"
     description:
       name: cloudx_flutter
-      sha256: "6feaf59e3878431955b04b0845d195061273cee00411b7e2befabfcfcb4dfcb8"
+      sha256: a29f364790400328bcc6e15a854479f09446a085f7ee596202f3efe74376ff53
       url: "https://pub.dev"
     source: hosted
-    version: "3.9.0"
+    version: "3.11.0"
   code_assets:
     dependency: transitive
     description:

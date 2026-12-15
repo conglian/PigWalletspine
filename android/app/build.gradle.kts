@@ -101,6 +101,9 @@ dependencies {
 
     implementation ("com.google.gms:google-services:4.3.15")
 
+    implementation("io.cloudx:sdk") {
+        version { strictly("4.12.0") }
+    }
     // CloudX 广告网络适配器（按需添加）
     implementation("io.cloudx:adapter-bigo:6.0.1.0")             // BIGO Ads SDK 6.0.1
     implementation("io.cloudx:adapter-digitalturbine:8.4.7.1")   // Digital Turbine Marketplace SDK 8.4.7
@@ -118,7 +121,10 @@ dependencies {
     implementation("io.cloudx:adapter-vungle:7.7.7.0")           // Vungle SDK 7.7.7
 
     // TU (Necessary)
-    api("com.thinkup.sdk:core-tpn:6.6.62")
+    val topOnVersion = "6.6.45"
+    api("com.thinkup.sdk:core-tpn") {
+        version { strictly(topOnVersion) }
+    }
 
     // AndroidX (Necessary)
     api("androidx.appcompat:appcompat:1.6.1")
@@ -214,7 +220,9 @@ dependencies {
     api("com.google.android.gms:play-services-ads-identifier:18.0.1")
 
     // Tramini
-    api("com.thinkup.sdk:tramini-plugin-tpn:6.6.62")
+    api("com.thinkup.sdk:tramini-plugin-tpn") {
+        version { strictly(topOnVersion) }
+    }
 
 
 }

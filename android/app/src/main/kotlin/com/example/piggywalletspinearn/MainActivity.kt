@@ -6,6 +6,7 @@ import android.os.Bundle
 import com.facebook.FacebookSdk
 import com.facebook.appevents.AppEventsLogger
 import com.facebook.appevents.AppEventsConstants
+import com.google.firebase.analytics.FirebaseAnalytics
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
@@ -15,9 +16,11 @@ class MainActivity : FlutterActivity() {
     private val pendingDeepLinks = ArrayDeque<String>()
     private var deepLinkChannel: EventChannel? = null
     private var deepLinkSink: EventChannel.EventSink? = null
+    private var userPropertiesChannel: MethodChannel? = null
 
     private companion object {
         const val DEEP_LINK_CHANNEL = "com.piggywallet.spinfun.pro/adjust_deeplinks"
+        const val USER_PROPERTIES_CHANNEL = "com.piggywallet.spinfun.pro/user_properties"
         const val ADJUST_LINK_HOST = "piggywallet152.go.link"
         const val PENDING_DEEP_LINKS_KEY = "pending_adjust_deep_links"
         const val MAX_DEEP_LINK_LENGTH = 8192
@@ -87,6 +90,29 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        userPropertiesChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            USER_PROPERTIES_CHANNEL,
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method != "setUserProperties") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val properties = call.arguments as? Map<*, *>
+                if (properties == null || properties.any { (name, value) ->
+                    name !is String || (value != null && value !is String)
+                }) {
+                    result.error("INVALID_PROPERTIES", "Expected string user properties", null)
+                    return@setMethodCallHandler
+                }
+                val analytics = FirebaseAnalytics.getInstance(applicationContext)
+                properties.forEach { (name, value) ->
+                    analytics.setUserProperty(name as String, value as String?)
+                }
+                result.success(null)
+            }
+        }
         deepLinkChannel = EventChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             DEEP_LINK_CHANNEL,
@@ -107,6 +133,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        userPropertiesChannel?.setMethodCallHandler(null)
+        userPropertiesChannel = null
         deepLinkChannel?.setStreamHandler(null)
         deepLinkChannel = null
         deepLinkSink = null

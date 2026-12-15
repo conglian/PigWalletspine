@@ -326,7 +326,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(impressions, [('cash', 1)]);
+      expect(impressions, [('cash', 'cash_task')]);
       expect(ads.verified, isEmpty);
 
       await tester.tap(find.byType(TextButton).first);
@@ -342,7 +342,7 @@ void main() {
       expect(ads.externalReturns, [true]);
       expect(find.text('Task first'), findsOneWidget);
       expect(find.text('Task second'), findsOneWidget);
-      expect(impressions, [('cash', 1)]);
+      expect(impressions, [('cash', 'cash_task')]);
       expect(ads.verified, isEmpty);
 
       for (final (tabIndex, expectedCount) in [
@@ -363,7 +363,12 @@ void main() {
       }
       PigTabController.switchTo(PigTabController.cashIndex);
       await tester.pumpAndSettle();
-      expect(impressions, [('cash', 1), ('quiz', 4), ('wheel', 4)]);
+      const expectedImpressions = [
+        ('cash', 'cash_task'),
+        ('quiz', 'quiz_icon'),
+        ('wheel', 'wheel_icon'),
+      ];
+      expect(impressions, expectedImpressions);
       expect(ads.finished.single.taskId, 'first');
       expect(ads.verified, isEmpty);
 
@@ -384,7 +389,7 @@ void main() {
         'second',
       ]);
       expect(ads.externalReturns, [true, false]);
-      expect(impressions, [('cash', 1), ('quiz', 4), ('wheel', 4)]);
+      expect(impressions, expectedImpressions);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

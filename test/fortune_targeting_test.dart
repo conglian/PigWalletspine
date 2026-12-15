@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:piggywalletspinearn/PSTool/PSFortuneAds.dart';
 import 'package:piggywalletspinearn/PSTool/fortune_ads.dart';
 import 'package:piggywalletspinearn/PSTool/ps_LocalProvider.dart';
+import 'package:piggywalletspinearn/PSTool/ps_fortune_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -42,6 +43,66 @@ void main() {
     expect(provider.isFortuneFirstDay(), isFalse);
   });
 
+  test('bundled or invalid FA config sends no offer requests', () async {
+    const headers = FortuneAdsHeaders(
+      packageName: 'example.test',
+      userId: 'test-user',
+      advertisingId: 'test-ad-id',
+      countryCode: 'US',
+      networkType: 1,
+    );
+    final directory = await Directory.systemTemp.createTemp('fortune-disabled');
+    addTearDown(() => directory.delete(recursive: true));
+    for (final value in [null, '[1]', '{', '{"cash_task":true,"task_num":0}']) {
+      final config = await PSFortuneConfig.load(remoteValue: value);
+      expect(config.placements, isEmpty);
+      expect(config.taskNum, 1);
+      final requests = <String>[];
+      final adapter = _TargetingAdapter((request) {
+        requests.add(request.uri.path);
+        return ResponseBody.fromString('', 204);
+      });
+      final ads = PSFortuneAds(
+        createApi: (_) => FortuneAds(headers: () => headers, adapter: adapter),
+        cacheDirectory: () async => directory,
+      );
+      addTearDown(ads.dispose);
+      await ads.prefetch(
+        headers: headers,
+        isOrganicUser: true,
+        isNewUser: false,
+        payoutTaskCount: config.taskNum,
+        placements: config.placements,
+      );
+      expect(requests, isEmpty);
+      expect(ads.payoutOffers.value, isEmpty);
+    }
+  });
+
+  test('all six switches map to their respective FA placements', () async {
+    final config = await PSFortuneConfig.load(
+      remoteValue: '''
+{
+  "home_icon": 1,
+  "quiz_icon": 1,
+  "wheel_icon": 1,
+  "cash_task": 1,
+  "quizpop_banner": 1,
+  "wheelpop_banner": 1
+}
+''',
+    );
+    expect(config.placements, [
+      PSFortunePlacement.homeIcon,
+      PSFortunePlacement.quizIcon,
+      PSFortunePlacement.wheelIcon,
+      PSFortunePlacement.tasks,
+      PSFortunePlacement.quizRewardBanner,
+      PSFortunePlacement.wheelRewardBanner,
+    ]);
+    expect(config.taskNum, 1);
+  });
+
   test(
     'targeting is sent on startup and after a payout batch completes',
     () async {
@@ -58,10 +119,22 @@ void main() {
       addTearDown(() => directory.delete(recursive: true));
       final requests = <String, Map<String, String>>{};
       final refillRequested = Completer<void>();
+      final config = await PSFortuneConfig.load(
+        remoteValue: '''
+{
+  "home_icon": 1,
+  "quiz_icon": 0,
+  "cash_task": 1,
+  "quizpop_banner": 1,
+  "wheelpop_banner": 1,
+  "task_num": 2
+}
+''',
+      );
       var targeting = (
         isOrganicUser: true,
         isNewUser: true,
-        payoutTaskCount: 2,
+        payoutTaskCount: config.taskNum,
       );
       final adapter = _TargetingAdapter((request) {
         expect(request.method, 'POST');
@@ -103,14 +176,19 @@ void main() {
         isOrganicUser: false,
         isNewUser: false,
         currentTargeting: (_) => targeting,
-        placements: const [
-          PSFortunePlacement.tasks,
-          PSFortunePlacement.homeIcon,
-          PSFortunePlacement.quizRewardBanner,
-          PSFortunePlacement.wheelRewardBanner,
-        ],
+        payoutTaskCount: config.taskNum,
+        placements: config.placements,
       );
 
+      expect(
+        requests.keys,
+        unorderedEquals([
+          PSFortunePlacement.homeIcon.tag,
+          PSFortunePlacement.tasks.tag,
+          PSFortunePlacement.quizRewardBanner.tag,
+          PSFortunePlacement.wheelRewardBanner.tag,
+        ]),
+      );
       final icon = requests[PSFortunePlacement.homeIcon.tag]!;
       final payout = requests[PSFortunePlacement.tasks.tag]!;
       expect(

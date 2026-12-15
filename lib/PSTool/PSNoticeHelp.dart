@@ -765,7 +765,7 @@ class PSNoticeHelp with WidgetsBindingObserver {
         ps_session_fire();
         await WidgetsBinding.instance.endOfFrame;
         final context = homeKey.currentContext;
-        if (context != null && context.mounted && !PSPigAds().is_showAd) {
+        if (context != null && context.mounted && PSPigAds().canAutoShowOnResume) {
           PSPigAds().ps_showAd(
             context,
             'nskdh_launch',

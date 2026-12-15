@@ -402,7 +402,7 @@ public class TUNativeHelper extends ThinkupSdkPlugin {
             public void onAdActReward(TUAdInfo atAdInfo, int remainingTime) {
             }
 
-            @Override
+            // Added to TUNativeEventExListener after 6.6.45.
             public void onAdRewardEvent(TUAdInfo atAdInfo, Object reward, Map extra) {
             }
 

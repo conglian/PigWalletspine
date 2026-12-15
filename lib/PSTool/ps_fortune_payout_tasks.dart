@@ -154,11 +154,7 @@ class _PSFortunePayoutTasksState extends State<PSFortunePayoutTasks>
 
     // 冷启动后的首张可见卡片触发页面曝光。
     if (hasVisibleOffer && ads.claimFirstImpression(PSFortunePlacement.tasks)) {
-      reportPSFortuneEvent(
-        'fa_impression',
-        PSFortunePlacement.tasks,
-        payoutTaskCount: ads.payoutTaskCount,
-      );
+      reportPSFortuneEvent('fa_impression', PSFortunePlacement.tasks);
     }
   }
 
@@ -173,11 +169,7 @@ class _PSFortunePayoutTasksState extends State<PSFortunePayoutTasks>
 
     setState(() => _opening = true);
     try {
-      reportPSFortuneEvent(
-        'fa_click',
-        PSFortunePlacement.tasks,
-        payoutTaskCount: ads.payoutTaskCount,
-      );
+      reportPSFortuneEvent('fa_click', PSFortunePlacement.tasks);
       await openPSFortuneLanding(
         navigator: navigator,
         ads: ads,

@@ -268,6 +268,7 @@ class PSFortuneAds {
         ({PSFortuneCreative creative, PSFortuneLandingSession session})
       >{};
   final _initialOffers = <PSFortunePlacement, Future<void>>{};
+  Set<PSFortunePlacement> _enabledPlacements = const {};
   final _requests = <PSFortunePlacement, Future<_PlacementResult?>>{};
   final _refreshTokens = <PSFortunePlacement, Object>{};
   final _firstImpressions = <(PSFortunePlacement, bool)>{};
@@ -411,6 +412,7 @@ class PSFortuneAds {
     Iterable<PSFortunePlacement> placements,
   ) async {
     _payoutTaskCount = _positiveTaskCount(payoutTaskCount);
+    _enabledPlacements = placements.toSet();
     final api =
         _createApi?.call(headers) ??
         FortuneAds(headers: () => headers, requestLogger: _log);
@@ -444,17 +446,19 @@ class PSFortuneAds {
       }
     }
 
-    for (final placement in placements.toSet()) {
+    for (final placement in _enabledPlacements) {
       _initialOffers[placement] = loadInitialOffer(placement).whenComplete(() {
         _initialOffers.remove(placement);
       });
     }
-    await Future.wait(_initialOffers.values);
+    await Future.wait([restore, ..._initialOffers.values]);
   }
 
   Future<_PlacementResult?> _requestOffer(PSFortunePlacement placement) {
     final load = _loadPlacement;
-    if (_disposed || load == null) return Future.value(null);
+    if (_disposed || load == null || !_enabledPlacements.contains(placement)) {
+      return Future.value(null);
+    }
     return _requests[placement] ??= load(placement).whenComplete(() {
       _requests.remove(placement);
     });
@@ -729,9 +733,19 @@ class PSFortuneAds {
     final taskId = session.taskId;
     if (taskId == null) return;
     if (_payoutRewarded.contains(rewardId) || session._verified) {
-      if (refreshStatus) await _fetchTaskStatus(taskId);
+      if (refreshStatus) {
+        await _fetchTaskStatus(
+          taskId,
+          session.placement,
+          popup: session._fromPopup,
+        );
+      }
     } else {
-      final status = await _fetchTaskStatus(taskId);
+      final status = await _fetchTaskStatus(
+        taskId,
+        session.placement,
+        popup: session._fromPopup,
+      );
       if (_disposed ||
           status == null ||
           !_matchesLandingStatus(session, status)) {
@@ -754,9 +768,9 @@ class PSFortuneAds {
         _pendingLandings.remove(rewardId);
       } else if (!_payoutRewarded.contains(rewardId)) {
         _pendingLandings[rewardId] = session;
-        _reportVerifiedTask(
+        _reportEvent(
+          PSFortunePlacementEvent.taskComplete,
           session.placement,
-          status,
           popup: session._fromPopup,
         );
       }
@@ -780,23 +794,6 @@ class PSFortuneAds {
         _completePayoutOffer(session, rewardId);
       }
       await _saveLandingJournal();
-    }
-  }
-
-  void _reportVerifiedTask(
-    PSFortunePlacement placement,
-    Map status, {
-    bool popup = false,
-  }) {
-    _reportEvent(PSFortunePlacementEvent.taskComplete, placement, popup: popup);
-    final mobile = status['mobile'];
-    if (mobile is num && mobile.isFinite) {
-      _reportEvent(
-        PSFortunePlacementEvent.revenue,
-        placement,
-        popup: popup,
-        revenue: mobile,
-      );
     }
   }
 
@@ -912,13 +909,25 @@ class PSFortuneAds {
   Future<bool> queryTaskStatus(PSFortuneCreative clicked) async {
     final taskId = clicked.taskId;
     if (taskId == null) return false;
-    final status = await _fetchTaskStatus(taskId);
+    final status = await _fetchTaskStatus(taskId, clicked.placement);
     return status?['type'] == 1 && status?['type'] is int;
   }
 
   /// 位置 5 用服务端核验任务是否完成，以及滚动更新的任务 ID。
-  Future<PSFortuneIconTaskStatus?> queryIconTaskStatus(String taskId) async {
-    final status = await _fetchTaskStatus(taskId);
+  Future<PSFortuneIconTaskStatus?> queryIconTaskStatus(
+    String taskId, {
+    PSFortunePlacement? placement,
+  }) async {
+    final source =
+        placement ??
+        _active.entries
+            .where(
+              (entry) =>
+                  entry.key.isIcon && entry.value.value?.taskId == taskId,
+            )
+            .singleOrNull
+            ?.key;
+    final status = await _fetchTaskStatus(taskId, source);
     if (status == null) return null;
     final type = status['type'];
     if (type is! int || (type != 0 && type != 1)) return null;
@@ -929,17 +938,40 @@ class PSFortuneAds {
     );
   }
 
-  Future<Map?> _fetchTaskStatus(String taskId) async {
+  Future<Map?> _fetchTaskStatus(
+    String taskId,
+    PSFortunePlacement? placement, {
+    bool popup = false,
+  }) async {
+    if (taskId.trim().isEmpty) return null;
+    final rows = await _fetchTaskStatuses([taskId], placement, popup: popup);
+    return switch (rows) {
+      [Map status] => status,
+      _ => null,
+    };
+  }
+
+  Future<List<dynamic>?> _fetchTaskStatuses(
+    List<String> taskIds,
+    PSFortunePlacement? placement, {
+    bool popup = false,
+  }) async {
     final api = _api;
-    if (api == null || taskId.trim().isEmpty) return null;
+    if (api == null) return null;
     try {
-      final response = await api.fetchTaskStatus(checkIds: [taskId]);
+      final response = await api.fetchTaskStatus(checkIds: taskIds);
       final data = response.data;
       if (response.statusCode != 200 || data?['stay'] != 200) return null;
-      return switch (data?['pizza']) {
-        [Map status] => status,
-        _ => null,
-      };
+      final rows = data?['pizza'];
+      if (rows is! List) return null;
+      if (placement != null) {
+        for (final row in rows.whereType<Map>()) {
+          if (row['mobile'] case final num amount) {
+            reportConfirmedRevenue(placement, amount: amount, popup: popup);
+          }
+        }
+      }
+      return rows;
     } catch (_) {
       // 请求和响应由 FortuneAds 记录，查询失败无需阻塞用户操作。
       return null;
@@ -1050,12 +1082,11 @@ class PSFortuneAds {
     required Set<String>? rewardIds,
   }) async {
     await _initialOffers[PSFortunePlacement.tasks];
-    final api = _api;
     final offers = [
       for (final offer in _payoutOffers.value)
         if (rewardIds == null || rewardIds.contains(offer.rewardId)) offer,
     ];
-    if (_disposed || !_foreground || api == null || offers.isEmpty) return;
+    if (_disposed || !_foreground || _api == null || offers.isEmpty) return;
 
     final activeRewardId = _landings[PSFortunePlacement.tasks]?.rewardId;
     final returning = [
@@ -1079,15 +1110,14 @@ class PSFortuneAds {
           refreshStatus: rewardIds != null,
         ),
     ]);
-    final completions = <(PSFortuneLandingSession, Map)>[];
+    final completions = <PSFortuneLandingSession>[];
     if (pending.isNotEmpty) {
       try {
-        final response = await api.fetchTaskStatus(
-          checkIds: pending.values.map((offer) => offer.taskId).toList(),
+        final rows = await _fetchTaskStatuses(
+          pending.values.map((offer) => offer.taskId).toList(),
+          PSFortunePlacement.tasks,
         );
-        final data = response.data;
-        if (data?['pizza'] case List rows
-            when response.statusCode == 200 && data?['stay'] == 200) {
+        if (rows != null) {
           final matches = _matchPayoutStatuses(pending.values.toList(), rows);
           if (matches.isNotEmpty) {
             final current = [..._payoutOffers.value];
@@ -1115,13 +1145,16 @@ class PSFortuneAds {
                   creativeId: updated._creativeId,
                 ).._verified = true;
                 _pendingLandings[updated.rewardId] = session;
-                completions.add((session, status));
+                completions.add(session);
               }
             }
             if (changed) {
               _payoutOffers.value = List.unmodifiable(current);
-              for (final (_, status) in completions) {
-                _reportVerifiedTask(PSFortunePlacement.tasks, status);
+              for (final session in completions) {
+                _reportEvent(
+                  PSFortunePlacementEvent.taskComplete,
+                  session.placement,
+                );
               }
               await _saveLandingJournal();
             }
@@ -1132,7 +1165,7 @@ class PSFortuneAds {
       }
     }
 
-    for (final (session, _) in completions) {
+    for (final session in completions) {
       await _checkPendingLanding(session, onCompleted);
     }
     await _refreshCompletedPayoutBatch();
@@ -1372,6 +1405,13 @@ class PSFortuneAds {
             : PSFortunePlacementEvent.requestFailed,
         placement,
       );
+      if (rows != null) {
+        for (final row in rows.whereType<Map>()) {
+          if (row['stuff'] case {'mobile': final num amount}) {
+            reportConfirmedRevenue(placement, amount: amount);
+          }
+        }
+      }
       final root = await directory;
       final file = root == null
           ? null

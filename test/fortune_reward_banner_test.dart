@@ -222,7 +222,7 @@ void main() {
     );
     const visitEvents = [
       ('fa_chance', null, null),
-      ('fa_impression', 3, 'cash'),
+      ('fa_impression', 'cash_task', 'cash'),
     ];
     expect(ads.impressions, offers);
     expect(ads.impressionStatusBatches, isEmpty);
@@ -533,7 +533,10 @@ Future<void> _testPayoutTaskReward(WidgetTester tester) async {
   await tester.ensureVisible(go);
   await tester.pumpAndSettle();
   expect(ads.impressions, [offer]);
-  expect(events, [('fa_chance', null, null), ('fa_impression', 1, 'cash')]);
+  expect(events, [
+    ('fa_chance', null, null),
+    ('fa_impression', 'cash_task', 'cash'),
+  ]);
   final scrollable = find
       .ancestor(of: go, matching: find.byType(Scrollable))
       .first;
@@ -544,7 +547,10 @@ Future<void> _testPayoutTaskReward(WidgetTester tester) async {
   await tester.pumpAndSettle();
   expect(ads.impressionStatusBatches, isEmpty);
   expect(ads.impressions, [offer]);
-  expect(events, [('fa_chance', null, null), ('fa_impression', 1, 'cash')]);
+  expect(events, [
+    ('fa_chance', null, null),
+    ('fa_impression', 'cash_task', 'cash'),
+  ]);
 
   await tester.tap(go);
   await tester.pumpAndSettle();
@@ -553,8 +559,8 @@ Future<void> _testPayoutTaskReward(WidgetTester tester) async {
   expect(ads.statusQueries, isEmpty);
   expect(events, [
     ('fa_chance', null, null),
-    ('fa_impression', 1, 'cash'),
-    ('fa_click', 1, null),
+    ('fa_impression', 'cash_task', 'cash'),
+    ('fa_click', 'cash_task', 'cash'),
   ]);
 
   ads.serverProgress = 2;
@@ -778,9 +784,9 @@ Future<void> _testPositionFiveClick(
   await tester.pumpAndSettle();
   expect(ads.impressions, [clicked]);
   expect(ads.statusQueries, isEmpty);
-  const iconImpression = ('fa_impression', 4, 'home');
-  const popupImpression = ('fa_impression', 5, 'home');
-  const iconEvents = [('fa_chance', null, null), iconImpression];
+  const impression = ('fa_impression', 'home_icon', 'home');
+  const click = ('fa_click', 'home_icon', 'home');
+  const iconEvents = [('fa_chance', null, null), impression];
   expect(events, iconEvents);
 
   await tester.tap(icon);
@@ -790,8 +796,8 @@ Future<void> _testPositionFiveClick(
   expect(ads.refreshes, isEmpty);
   final openingEvents = [
     ...iconEvents,
-    ('fa_click', 4, 'home'),
-    if (!converted) ...[('fa_chance', null, null), popupImpression],
+    click,
+    if (!converted) ...[('fa_chance', null, null), impression],
   ];
   expect(events, openingEvents);
   if (!converted) {
@@ -817,11 +823,7 @@ Future<void> _testPositionFiveClick(
       await tester.pumpAndSettle();
       expect(find.text('5s'), findsOneWidget);
       expect(ads.clicks, [clicked, clicked]);
-      expect(events, [
-        ...openingEvents,
-        ('fa_click', 4, 'home'),
-        ('fa_chance', null, null),
-      ]);
+      expect(events, [...openingEvents, click, ('fa_chance', null, null)]);
       await tester.pump(const Duration(seconds: 5));
       await tester.tap(find.byType(CloseButton));
       await tester.pumpAndSettle();
@@ -841,10 +843,7 @@ Future<void> _testPositionFiveClick(
   expect(webView.loadedPages, [landing]);
   expect(ads.opened, hasLength(1));
   expect(ads.statusQueries, isEmpty);
-  final landingEvents = [
-    ...openingEvents,
-    if (!converted) ('fa_click', 5, 'home'),
-  ];
+  final landingEvents = [...openingEvents, if (!converted) click];
   expect(events, landingEvents);
   ads.taskStatus.complete(true);
   await tester.tap(find.byIcon(Icons.arrow_back));
@@ -1019,10 +1018,13 @@ Future<void> _testRewardBannerClick(
   expect(ads.statusQueries, isEmpty);
   expect(ads.impressions, [clicked]);
   expect(provider.ps_dolas_number, balance);
+  final expectedTaskNum = placement == PSFortunePlacement.quizRewardBanner
+      ? 'wheelpop_banner'
+      : 'quizpop_banner';
   expect(events, [
     ('fa_chance', null, null),
-    ('fa_impression', 3, 'pop'),
-    ('fa_click', 3, 'pop'),
+    ('fa_impression', expectedTaskNum, 'pop'),
+    ('fa_click', expectedTaskNum, 'pop'),
   ]);
 
   await tester.tap(find.byIcon(Icons.arrow_back));
