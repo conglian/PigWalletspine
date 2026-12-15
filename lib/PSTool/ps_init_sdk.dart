@@ -7,7 +7,6 @@ import 'package:adjust_sdk/adjust.dart';
 import 'package:adjust_sdk/adjust_ad_revenue.dart';
 import 'package:adjust_sdk/adjust_attribution.dart';
 import 'package:adjust_sdk/adjust_config.dart';
-import 'package:adjust_sdk/adjust_deeplink.dart';
 import 'package:cloudx_flutter/cloudx.dart';
 import 'package:facebook_app_events/facebook_app_events.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
@@ -28,6 +27,8 @@ import '../PSModel/PSAdModel.dart';
 import '../PSModel/PSFkModel.dart';
 import '../PSModel/PSNumberModel.dart';
 import 'PSFortuneAds.dart';
+import 'ps_WebKitView.dart';
+import 'ps_adjust_deep_link.dart';
 import 'ps_fortune_analytics.dart';
 import 'ps_fortune_landing.dart';
 import 'ps_fortune_reward_config.dart';
@@ -65,6 +66,7 @@ class PSSDKHelpers {
   bool _toponChannelUpdatesEnabled = false;
   bool _fortuneAdsPrefetchStarted = false;
   StreamSubscription<dynamic>? _adjustDeepLinkSubscription;
+  int _latestDirectAdjustLink = 0;
 
   Future<void> initSDK() async {
     PSRequestHelpers().startEventRetry();
@@ -75,6 +77,16 @@ class PSSDKHelpers {
     final adjustReady = _initAdjustSDk().catchError((Object error) {
       'Adjust initialization or attribution lookup failed: $error'.log();
     });
+    if (Platform.isAndroid) {
+      _adjustDeepLinkSubscription ??= _adjustDeepLinkEvents
+          .receiveBroadcastStream()
+          .listen(
+            (link) => unawaited(_processDirectAdjustLink(link, adjustReady)),
+            onError: (Object error) {
+              'Adjust deep link stream error: ${error.runtimeType}'.log();
+            },
+          );
+    }
     if (!_fortuneAdsPrefetchStarted) {
       _fortuneAdsPrefetchStarted = true;
       unawaited(_prefetchFortuneAds(adjustReady, firebaseReady));
@@ -280,7 +292,7 @@ class PSSDKHelpers {
       // The first app open already follows the normal onboarding/home flow.
       config.isDeferredDeeplinkOpeningEnabled = false;
       config.deferredDeeplinkCallback = (link) {
-        if (_parseAdjustDeepLink(link) != null) {
+        if (parsePSAdjustDeepLink(link) != null) {
           'Adjust deferred deep link received'.log();
         }
       };
@@ -333,16 +345,6 @@ class PSSDKHelpers {
       }
     };
     Adjust.initSdk(config);
-    if (Platform.isAndroid) {
-      _adjustDeepLinkSubscription ??= _adjustDeepLinkEvents
-          .receiveBroadcastStream()
-          .listen(
-            (link) => unawaited(_processDirectAdjustLink(link)),
-            onError: (Object error) {
-              'Adjust deep link stream error: ${error.runtimeType}'.log();
-            },
-          );
-    }
     ps_event_fire('adjust_req', {});
     final attribution = await Adjust.getAttributionWithTimeout(
       _attributionTimeout.inMilliseconds,
@@ -352,30 +354,27 @@ class PSSDKHelpers {
     }
   }
 
-  Uri? _parseAdjustDeepLink(Object? value) {
-    if (value is! String || value.isEmpty || value.length > 8192) return null;
-    final uri = Uri.tryParse(value);
-    if (uri == null || !uri.hasAuthority || uri.userInfo.isNotEmpty) return null;
-    if (uri.scheme == 'https') {
-      return uri.authority == 'piggywallet152.go.link' ? uri : null;
-    }
-    return uri.scheme == 'piggywalletspinfunpro' ||
-            uri.scheme == 'piggywalletspinfunprodebug'
-        ? uri
-        : null;
-  }
-
-  Future<void> _processDirectAdjustLink(Object? value) async {
-    final link = _parseAdjustDeepLink(value);
+  Future<void> _processDirectAdjustLink(
+    Object? value,
+    Future<void> adjustReady,
+  ) async {
+    final link = parsePSAdjustDeepLink(value);
     if (link == null) return;
-    'Adjust direct deep link received'.log();
-    try {
-      await Adjust.processAndResolveDeeplink(
-        AdjustDeeplink(link.toString()),
-      ).timeout(const Duration(seconds: 10));
-    } catch (error) {
-      'Adjust deep link processing failed: ${error.runtimeType}'.log();
+
+    final request = ++_latestDirectAdjustLink;
+    final destination = psAppDeepLinkDestination(link);
+    if (destination != null) routePSExternalDeepLink(destination);
+
+    await adjustReady;
+    final resolved = await processPSAdjustDeepLink(link);
+    if (destination != null ||
+        link.scheme != 'https' ||
+        request != _latestDirectAdjustLink ||
+        resolved == null) {
+      return;
     }
+    final resolvedDestination = psAppDeepLinkDestination(resolved);
+    if (resolvedDestination != null) routePSExternalDeepLink(resolvedDestination);
   }
 
   Future<void> _psinitloadFireBase() async {

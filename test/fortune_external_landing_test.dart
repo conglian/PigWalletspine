@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piggywalletspinearn/PSBase/PSTbaBar.dart';
 import 'package:piggywalletspinearn/PSTool/PSFortuneAdEntry.dart';
 import 'package:piggywalletspinearn/PSTool/PSFortuneAds.dart';
 import 'package:piggywalletspinearn/PSTool/ps_WebKitView.dart';
+import 'package:piggywalletspinearn/PSTool/ps_adjust_deep_link.dart';
 import 'package:piggywalletspinearn/PSTool/ps_fortune_analytics.dart';
 import 'package:piggywalletspinearn/PSTool/ps_fortune_landing.dart';
 import 'package:piggywalletspinearn/PSTool/ps_fortune_payout_tasks.dart';
@@ -18,6 +20,166 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 import 'fixtures/fortune_ad_images.dart';
 
 void main() {
+  const adjust = MethodChannel('com.adjust.sdk/api');
+
+  testWidgets(
+    'in-app deep links close the FA WebView and select the destination',
+    (tester) async {
+      final originalWebView = WebViewPlatform.instance;
+      final webView = _WebView();
+      WebViewPlatform.instance = webView;
+      if (originalWebView != null) {
+        addTearDown(() => WebViewPlatform.instance = originalWebView);
+      }
+      final originalTab = PigTabController.currentIndex.value;
+      addTearDown(() => PigTabController.switchTo(originalTab));
+      final launcher = _Launcher();
+      final originalLauncher = UrlLauncherPlatform.instance;
+      UrlLauncherPlatform.instance = launcher;
+      addTearDown(() => UrlLauncherPlatform.instance = originalLauncher);
+      final attributionLinks = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(adjust, (call) async {
+        expect(call.method, 'processAndResolveDeeplink');
+        final link = (call.arguments as Map)['deeplink'] as String;
+        attributionLinks.add(link);
+        return link;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(adjust, null));
+
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          home: ValueListenableBuilder(
+            valueListenable: PigTabController.currentIndex,
+            builder: (_, index, _) => Text('Tab $index'),
+          ),
+        ),
+      );
+      const home = PigTabController.homeIndex;
+      const quiz = PigTabController.quizIndex;
+      const wheel = PigTabController.wheelIndex;
+      const cash = PigTabController.cashIndex;
+      for (final (path, origin, destination) in [
+        ('home', wheel, home),
+        ('quiz', cash, quiz),
+        ('wheel', home, wheel),
+        ('cash', quiz, cash),
+        ('back', cash, cash),
+        ('back', quiz, wheel),
+      ]) {
+        final appLink = 'piggywalletspinfunpro://$path?adj_t=test';
+        final universalLink = 'https://piggywallet152.go.link/$path?adj_t=test';
+        final intentLink =
+            'intent:///$path?adj_t=test'
+            '#Intent;scheme=piggywalletspinfunpro;package=com.piggywallet.spinfun.pro;'
+            'S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore;end';
+        for (final (url, attribution) in [
+          (appLink, appLink),
+          (universalLink, universalLink),
+          (intentLink, 'piggywalletspinfunpro:///$path?adj_t=test'),
+        ]) {
+          PigTabController.switchTo(origin);
+          final ads = _LandingAds();
+          addTearDown(ads.dispose);
+          final session = PSFortuneLandingSession(
+            placement: PSFortunePlacement.wheelRewardBanner,
+            landingPage: Uri.parse('https://ads.example.test/landing'),
+            taskId: '$path-offer',
+          );
+          final opened = openPSFortuneLanding(
+            navigator: navigator.currentState!,
+            ads: ads,
+            session: session,
+            title: 'FA offer',
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(PSWebkitview), findsOneWidget);
+          expect(
+            await webView.navigate(appLink, isMainFrame: false),
+            NavigationDecision.navigate,
+          );
+          expect(
+            await webView.navigate('https://piggywallet152.go.link/kCC8p'),
+            NavigationDecision.navigate,
+          );
+          expect(ads.finished, isEmpty);
+
+          if (path == 'back' && origin != destination) {
+            PigTabController.switchTo(destination);
+          }
+          final previousAttributionCount = attributionLinks.length;
+          expect(await webView.navigate(url), NavigationDecision.prevent);
+          await tester.pumpAndSettle();
+          await opened;
+          expect(find.byType(PSWebkitview), findsNothing);
+          expect(find.text('Tab $destination'), findsOneWidget);
+          expect(navigator.currentState!.canPop(), isFalse);
+          expect(attributionLinks, hasLength(previousAttributionCount + 1));
+          expect(attributionLinks.last, attribution);
+          expect(ads.finished, [session]);
+          expect(ads.externalReturns, [false]);
+        }
+      }
+      expect(launcher.launched, isEmpty);
+    },
+  );
+
+  testWidgets('external links wait for entry and close an active WebView', (
+    tester,
+  ) async {
+    final originalWebView = WebViewPlatform.instance;
+    WebViewPlatform.instance = _WebView();
+    if (originalWebView != null) {
+      addTearDown(() => WebViewPlatform.instance = originalWebView);
+    }
+    final originalTab = PigTabController.currentIndex.value;
+    addTearDown(() => PigTabController.switchTo(originalTab));
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const Text('Piggy Wallet')),
+    );
+    PigTabController.switchTo(PigTabController.homeIndex);
+
+    final launchOnly = parsePSAdjustDeepLink('piggywalletspinfunpro://');
+    expect(launchOnly, isNotNull);
+    expect(psAppDeepLinkDestination(launchOnly!), isNull);
+
+    final browserLink = parsePSAdjustDeepLink(
+      'https://piggywallet152.go.link/quiz',
+    )!;
+    routePSExternalDeepLink(psAppDeepLinkDestination(browserLink)!);
+    expect(PigTabController.currentIndex.value, PigTabController.homeIndex);
+    PigTabController.enableExternalNavigation();
+    expect(PigTabController.currentIndex.value, PigTabController.quizIndex);
+
+    for (final (destination, tabIndex) in [
+      (PSAppDeepLinkDestination.cash, PigTabController.cashIndex),
+      (PSAppDeepLinkDestination.back, PigTabController.cashIndex),
+    ]) {
+      final opened = navigator.currentState!.push<void>(
+        MaterialPageRoute(
+          builder: (_) => const PSWebkitview(
+            url: 'https://ads.example.test/landing',
+            title: 'FA offer',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(PSWebkitview), findsOneWidget);
+
+      routePSExternalDeepLink(destination);
+      await tester.pumpAndSettle();
+      await opened;
+      expect(find.byType(PSWebkitview), findsNothing);
+      expect(navigator.currentState!.canPop(), isFalse);
+      expect(PigTabController.currentIndex.value, tabIndex);
+    }
+    routePSExternalDeepLink(PSAppDeepLinkDestination.back);
+    expect(PigTabController.currentIndex.value, PigTabController.cashIndex);
+  });
+
   testWidgets('only an explicit external return completes the FA landing', (
     tester,
   ) async {
@@ -85,8 +247,11 @@ void main() {
   });
 
   testWidgets(
-    'payout keeps the current offer on external return without reporting again',
+    'payout keeps the offer rows on external return and the back deep link',
     (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(adjust, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(adjust, null));
       final webView = _WebView();
       final previousWebView = WebViewPlatform.instance;
       WebViewPlatform.instance = webView;
@@ -201,6 +366,25 @@ void main() {
       expect(impressions, [('cash', 1), ('quiz', 4), ('wheel', 4)]);
       expect(ads.finished.single.taskId, 'first');
       expect(ads.verified, isEmpty);
+
+      final secondOffer = find.text('Task second').evaluate().single;
+      await tester.tap(find.byType(TextButton).last);
+      await tester.pumpAndSettle();
+      expect(find.byType(PSWebkitview), findsOneWidget);
+      expect(
+        await webView.navigate('piggywalletspinfunpro://back'),
+        NavigationDecision.prevent,
+      );
+      await tester.pumpAndSettle();
+      expect(PigTabController.currentIndex.value, PigTabController.cashIndex);
+      expect(find.byType(PSWebkitview), findsNothing);
+      expect(find.text('Task second').evaluate().single, same(secondOffer));
+      expect(ads.finished.map((session) => session.taskId), [
+        'first',
+        'second',
+      ]);
+      expect(ads.externalReturns, [true, false]);
+      expect(impressions, [('cash', 1), ('quiz', 4), ('wheel', 4)]);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -290,8 +474,11 @@ class _Launcher extends UrlLauncherPlatform {
 class _WebView extends WebViewPlatform {
   late _Navigation navigation;
 
-  FutureOr<NavigationDecision> navigate(String url) =>
-      navigation.handler(NavigationRequest(url: url, isMainFrame: true));
+  FutureOr<NavigationDecision> navigate(
+    String url, {
+    bool isMainFrame = true,
+  }) =>
+      navigation.handler(NavigationRequest(url: url, isMainFrame: isMainFrame));
 
   @override
   PlatformWebViewController createPlatformWebViewController(

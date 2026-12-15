@@ -167,6 +167,7 @@ class PSLaunchState extends State<PSLaunch>
     int step = state.currentStep;
 
     if (step >= 12) {
+      PigTabController.enableExternalNavigation();
       if (!PSPigAds().is_showAd) {
         PSPigAds().ps_showAd(
           context,

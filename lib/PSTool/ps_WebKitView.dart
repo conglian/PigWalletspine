@@ -6,6 +6,28 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:piggywalletspinearn/PSTool/ps_extension_help.dart';
 
+import '../PSBase/PSTbaBar.dart';
+import 'ps_adjust_deep_link.dart';
+
+final _openPSWebViews = <_PSWebkitviewState>{};
+
+int? _deepLinkTabIndex(PSAppDeepLinkDestination destination) =>
+    switch (destination) {
+      PSAppDeepLinkDestination.home => PigTabController.homeIndex,
+      PSAppDeepLinkDestination.quiz => PigTabController.quizIndex,
+      PSAppDeepLinkDestination.wheel => PigTabController.wheelIndex,
+      PSAppDeepLinkDestination.cash => PigTabController.cashIndex,
+      PSAppDeepLinkDestination.back => null,
+    };
+
+void routePSExternalDeepLink(PSAppDeepLinkDestination destination) {
+  final tabIndex = _deepLinkTabIndex(destination);
+  for (final webView in _openPSWebViews.toList().reversed) {
+    if (webView._closeRoute()) break;
+  }
+  if (tabIndex != null) PigTabController.openExternalTab(tabIndex);
+}
+
 class PSWebkitview extends StatefulWidget {
   final String url;
   final String title;
@@ -37,6 +59,7 @@ class _PSWebkitviewState extends State<PSWebkitview>
   @override
   void initState() {
     super.initState();
+    _openPSWebViews.add(this);
     if (widget.onExternalReturn != null) {
       WidgetsBinding.instance.addObserver(this);
     }
@@ -48,6 +71,18 @@ class _PSWebkitviewState extends State<PSWebkitview>
           onNavigationRequest: (NavigationRequest request) {
             final url = request.url;
             "$TAG intercept: $url".log();
+
+            if (request.isMainFrame) {
+              final deepLink = parsePSWebViewDeepLink(url);
+              if (deepLink != null) {
+                if (_closeRoute()) {
+                  unawaited(processPSAdjustDeepLink(deepLink.link));
+                  final tabIndex = _deepLinkTabIndex(deepLink.destination);
+                  if (tabIndex != null) PigTabController.switchTo(tabIndex);
+                }
+                return NavigationDecision.prevent;
+              }
+            }
 
             if (navRedirect(url)) {
               unawaited(urlJump(url));
@@ -61,8 +96,22 @@ class _PSWebkitviewState extends State<PSWebkitview>
       ..loadRequest(Uri.parse(widget.url));
   }
 
+  bool _closeRoute() {
+    if (!mounted) return false;
+    final route = ModalRoute.of(context);
+    final navigator = route?.navigator;
+    if (route?.isCurrent != true || navigator == null || !navigator.canPop()) {
+      return false;
+    }
+
+    _clearExternalLaunch();
+    navigator.pop();
+    return true;
+  }
+
   @override
   void dispose() {
+    _openPSWebViews.remove(this);
     _externalDepartureTimer?.cancel();
     if (widget.onExternalReturn != null) {
       WidgetsBinding.instance.removeObserver(this);

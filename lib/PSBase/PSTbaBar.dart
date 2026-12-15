@@ -18,16 +18,35 @@ import '../PSTool/ps_extension_help.dart';
 class PigTabController {
   PigTabController._();
 
+  static const int homeIndex = 0;
+  static const int quizIndex = 1;
   static const int wheelIndex = 2;
   static const int cashIndex = 3;
   static final LayerLink wheelIconLink = LayerLink();
+  static bool _externalNavigationReady = false;
+  static int? _pendingExternalTab;
 
   /// 当前选中的 tab
-  static final ValueNotifier<int> currentIndex = ValueNotifier<int>(0);
+  static final ValueNotifier<int> currentIndex = ValueNotifier<int>(homeIndex);
 
   /// 外部切换
   static void switchTo(int index) {
     currentIndex.value = index;
+  }
+
+  static void openExternalTab(int index) {
+    if (_externalNavigationReady) {
+      switchTo(index);
+    } else {
+      _pendingExternalTab = index;
+    }
+  }
+
+  static void enableExternalNavigation() {
+    _externalNavigationReady = true;
+    final index = _pendingExternalTab;
+    _pendingExternalTab = null;
+    if (index != null) switchTo(index);
   }
 }
 

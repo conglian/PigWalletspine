@@ -125,7 +125,7 @@ class PSPigAds with WidgetsBindingObserver {
 
   List<PSPigAdModel> _ads = [];
   // 测试打开，上线关闭
-  final bool skipAd = false;
+  final bool skipAd = true;
 
   Future<void> init({PSAdModel? inputAd}) async {
     _ads = [];

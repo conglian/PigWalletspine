@@ -2569,6 +2569,7 @@ class PSGuideNew13DialogState extends State<PSGuideNew13Dialog>
         onTap: () {
           Navigator.pop(context, 0);
           PigTabController.switchTo(PigTabController.wheelIndex);
+          PigTabController.enableExternalNavigation();
         },
         child: Stack(
           children: [
