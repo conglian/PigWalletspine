@@ -173,7 +173,6 @@ class PSPigAds with WidgetsBindingObserver {
   final _loadRetryTimers = <String, Timer>{};
   // 测试打开，上线关闭
   final bool skipAd = false;
-  
   final _cloudXTagsByUnit = <(String, String), List<String>>{};
 
   Future<void> init({PSAdModel? inputAd}) async {
