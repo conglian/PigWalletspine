@@ -172,7 +172,8 @@ class PSPigAds with WidgetsBindingObserver {
   final _loadFailures = <String, int>{};
   final _loadRetryTimers = <String, Timer>{};
   // 测试打开，上线关闭
-  final bool skipAd = kDebugMode && const bool.fromEnvironment('PS_SKIP_AD');
+  final bool skipAd = false;
+  
   final _cloudXTagsByUnit = <(String, String), List<String>>{};
 
   Future<void> init({PSAdModel? inputAd}) async {
