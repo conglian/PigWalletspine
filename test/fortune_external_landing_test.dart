@@ -13,127 +13,105 @@ import 'package:piggywalletspinearn/PSTool/ps_fortune_analytics.dart';
 import 'package:piggywalletspinearn/PSTool/ps_fortune_landing.dart';
 import 'package:piggywalletspinearn/PSTool/ps_fortune_payout_tasks.dart';
 // ignore: depend_on_referenced_packages
-import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
-// ignore: depend_on_referenced_packages
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 import 'fixtures/fortune_ad_images.dart';
+import 'fixtures/fortune_browser.dart';
+import 'fixtures/fortune_webview.dart';
 
 void main() {
   const adjust = MethodChannel('com.adjust.sdk/api');
 
-  testWidgets(
-    'in-app deep links close the FA WebView and select the destination',
-    (tester) async {
-      final originalWebView = WebViewPlatform.instance;
-      final webView = _WebView();
-      WebViewPlatform.instance = webView;
-      if (originalWebView != null) {
-        addTearDown(() => WebViewPlatform.instance = originalWebView);
-      }
-      final originalTab = PigTabController.currentIndex.value;
-      addTearDown(() => PigTabController.switchTo(originalTab));
-      final launcher = _Launcher();
-      final originalLauncher = UrlLauncherPlatform.instance;
-      UrlLauncherPlatform.instance = launcher;
-      addTearDown(() => UrlLauncherPlatform.instance = originalLauncher);
-      final attributionLinks = <String>[];
-      final messenger = tester.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(adjust, (call) async {
-        expect(call.method, 'processAndResolveDeeplink');
-        final link = (call.arguments as Map)['deeplink'] as String;
-        attributionLinks.add(link);
-        return link;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(adjust, null));
+  testWidgets('non-FA WebViews still handle in-app deep links', (tester) async {
+    final webView = FortuneWebView();
+    final originalTab = PigTabController.currentIndex.value;
+    addTearDown(() => PigTabController.switchTo(originalTab));
+    final launcher = FortuneBrowser();
+    final attributionLinks = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(adjust, (call) async {
+      expect(call.method, 'processAndResolveDeeplink');
+      final link = (call.arguments as Map)['deeplink'] as String;
+      attributionLinks.add(link);
+      return link;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(adjust, null));
 
-      final navigator = GlobalKey<NavigatorState>();
-      await tester.pumpWidget(
-        MaterialApp(
-          navigatorKey: navigator,
-          home: ValueListenableBuilder(
-            valueListenable: PigTabController.currentIndex,
-            builder: (_, index, _) => Text('Tab $index'),
-          ),
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        home: ValueListenableBuilder(
+          valueListenable: PigTabController.currentIndex,
+          builder: (_, index, _) => Text('Tab $index'),
         ),
-      );
-      const home = PigTabController.homeIndex;
-      const quiz = PigTabController.quizIndex;
-      const wheel = PigTabController.wheelIndex;
-      const cash = PigTabController.cashIndex;
-      for (final (path, origin, destination) in [
-        ('home', wheel, home),
-        ('quiz', cash, quiz),
-        ('wheel', home, wheel),
-        ('cash', quiz, cash),
-        ('back', cash, cash),
-        ('back', quiz, wheel),
+      ),
+    );
+    const home = PigTabController.homeIndex;
+    const quiz = PigTabController.quizIndex;
+    const wheel = PigTabController.wheelIndex;
+    const cash = PigTabController.cashIndex;
+    for (final (path, origin, destination) in [
+      ('home', wheel, home),
+      ('quiz', cash, quiz),
+      ('wheel', home, wheel),
+      ('cash', quiz, cash),
+      ('back', cash, cash),
+      ('back', quiz, wheel),
+    ]) {
+      final appLink = 'piggywalletspinfunpro://$path?adj_t=test';
+      final universalLink = 'https://piggywallet152.go.link/$path?adj_t=test';
+      final intentLink =
+          'intent:///$path?adj_t=test'
+          '#Intent;scheme=piggywalletspinfunpro;package=com.piggywallet.spinfun.pro;'
+          'S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore;end';
+      for (final (url, attribution) in [
+        (appLink, appLink),
+        (universalLink, universalLink),
+        (intentLink, 'piggywalletspinfunpro:///$path?adj_t=test'),
       ]) {
-        final appLink = 'piggywalletspinfunpro://$path?adj_t=test';
-        final universalLink = 'https://piggywallet152.go.link/$path?adj_t=test';
-        final intentLink =
-            'intent:///$path?adj_t=test'
-            '#Intent;scheme=piggywalletspinfunpro;package=com.piggywallet.spinfun.pro;'
-            'S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore;end';
-        for (final (url, attribution) in [
-          (appLink, appLink),
-          (universalLink, universalLink),
-          (intentLink, 'piggywalletspinfunpro:///$path?adj_t=test'),
-        ]) {
-          PigTabController.switchTo(origin);
-          final ads = _LandingAds();
-          addTearDown(ads.dispose);
-          final session = PSFortuneLandingSession(
-            placement: PSFortunePlacement.wheelRewardBanner,
-            landingPage: Uri.parse('https://ads.example.test/landing'),
-            taskId: '$path-offer',
-          );
-          final opened = openPSFortuneLanding(
-            navigator: navigator.currentState!,
-            ads: ads,
-            session: session,
-            title: 'FA offer',
-          );
-          await tester.pumpAndSettle();
-          expect(find.byType(PSWebkitview), findsOneWidget);
-          expect(
-            await webView.navigate(appLink, isMainFrame: false),
-            NavigationDecision.navigate,
-          );
-          expect(
-            await webView.navigate('https://piggywallet152.go.link/kCC8p'),
-            NavigationDecision.navigate,
-          );
-          expect(ads.finished, isEmpty);
+        PigTabController.switchTo(origin);
+        final opened = navigator.currentState!.push<void>(
+          MaterialPageRoute(
+            builder: (_) => const PSWebkitview(
+              url: 'https://example.test/game',
+              title: 'Game',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(PSWebkitview), findsOneWidget);
+        expect(
+          await webView.navigate(appLink, isMainFrame: false),
+          NavigationDecision.navigate,
+        );
+        expect(
+          await webView.navigate('https://piggywallet152.go.link/kCC8p'),
+          NavigationDecision.navigate,
+        );
+        expect(navigator.currentState!.canPop(), isTrue);
 
-          if (path == 'back' && origin != destination) {
-            PigTabController.switchTo(destination);
-          }
-          final previousAttributionCount = attributionLinks.length;
-          expect(await webView.navigate(url), NavigationDecision.prevent);
-          await tester.pumpAndSettle();
-          await opened;
-          expect(find.byType(PSWebkitview), findsNothing);
-          expect(find.text('Tab $destination'), findsOneWidget);
-          expect(navigator.currentState!.canPop(), isFalse);
-          expect(attributionLinks, hasLength(previousAttributionCount + 1));
-          expect(attributionLinks.last, attribution);
-          expect(ads.finished, [session]);
-          expect(ads.externalReturns, [false]);
+        if (path == 'back' && origin != destination) {
+          PigTabController.switchTo(destination);
         }
+        final previousAttributionCount = attributionLinks.length;
+        expect(await webView.navigate(url), NavigationDecision.prevent);
+        await tester.pumpAndSettle();
+        await opened;
+        expect(find.byType(PSWebkitview), findsNothing);
+        expect(find.text('Tab $destination'), findsOneWidget);
+        expect(navigator.currentState!.canPop(), isFalse);
+        expect(attributionLinks, hasLength(previousAttributionCount + 1));
+        expect(attributionLinks.last, attribution);
       }
-      expect(launcher.launched, isEmpty);
-    },
-  );
+    }
+    expect(launcher.launched, isEmpty);
+  });
 
   testWidgets('external links wait for entry and close an active WebView', (
     tester,
   ) async {
-    final originalWebView = WebViewPlatform.instance;
-    WebViewPlatform.instance = _WebView();
-    if (originalWebView != null) {
-      addTearDown(() => WebViewPlatform.instance = originalWebView);
-    }
+    FortuneWebView();
     final originalTab = PigTabController.currentIndex.value;
     addTearDown(() => PigTabController.switchTo(originalTab));
     final navigator = GlobalKey<NavigatorState>();
@@ -161,8 +139,8 @@ void main() {
       final opened = navigator.currentState!.push<void>(
         MaterialPageRoute(
           builder: (_) => const PSWebkitview(
-            url: 'https://ads.example.test/landing',
-            title: 'FA offer',
+            url: 'https://example.test/game',
+            title: 'Game',
           ),
         ),
       );
@@ -180,28 +158,154 @@ void main() {
     expect(PigTabController.currentIndex.value, PigTabController.cashIndex);
   });
 
-  testWidgets('only an explicit external return completes the FA landing', (
+  testWidgets(
+    'FA keeps the current WebView through a background trip and a mode change',
+    (tester) async {
+      final webView = FortuneWebView();
+      final browser = FortuneBrowser();
+      final ads = _LandingAds();
+      addTearDown(ads.dispose);
+      final originalTab = PigTabController.currentIndex.value;
+      PigTabController.switchTo(PigTabController.wheelIndex);
+      addTearDown(() => PigTabController.switchTo(originalTab));
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(adjust, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(adjust, null));
+      final navigator = GlobalKey<NavigatorState>();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigator, home: const Text('Game')),
+      );
+      final session = PSFortuneLandingSession(
+        placement: PSFortunePlacement.wheelIcon,
+        landingPage: Uri.parse('https://ads.example.test/offer?a=x%26y#test'),
+        taskId: 'in-app-offer',
+      );
+      final landing = openPSFortuneLanding(
+        navigator: navigator.currentState!,
+        ads: ads,
+        session: session,
+        title: 'Wheel offer',
+      );
+      await tester.pumpAndSettle();
+      expect(webView.loaded, [session.landingPage]);
+      expect(find.text('Wheel offer'), findsOneWidget);
+
+      ads.openLandingExternally = true;
+      leaveForBrowser(tester);
+      returnFromBrowser(tester);
+      await tester.pumpAndSettle();
+      expect(find.byType(PSWebkitview), findsOneWidget);
+      expect(ads.opened, isEmpty);
+      expect(ads.finished, isEmpty);
+      expect(
+        await webView.navigate('piggywalletspinfunpro://home'),
+        NavigationDecision.prevent,
+      );
+      await tester.pumpAndSettle();
+      await landing;
+      expect(PigTabController.currentIndex.value, PigTabController.homeIndex);
+      expect(find.byType(PSWebkitview), findsNothing);
+      expect(browser.launched, isEmpty);
+      expect(ads.finished, [session]);
+      expect(ads.externalReturns, [false]);
+
+      final next = PSFortuneLandingSession(
+        placement: PSFortunePlacement.homeIcon,
+        landingPage: Uri.parse('https://ads.example.test/new'),
+        taskId: 'new-offer',
+      );
+      final nextLanding = openPSFortuneLanding(
+        navigator: navigator.currentState!,
+        ads: ads,
+        session: next,
+        title: 'Home offer',
+      );
+      await tester.pump();
+      expect(browser.launched, [next.landingPage]);
+      leaveForBrowser(tester);
+      ads.openLandingExternally = false;
+      returnFromBrowser(tester);
+      await tester.pumpAndSettle();
+      await nextLanding;
+      expect(webView.loaded, [session.landingPage]);
+      expect(ads.finished, [session, next]);
+      expect(ads.externalReturns, [false, true]);
+      expect(ads.canceled, isEmpty);
+    },
+  );
+
+  testWidgets('returning from a store closes only its FA WebView once', (
     tester,
   ) async {
-    final webView = _WebView();
-    final previousWebView = WebViewPlatform.instance;
-    WebViewPlatform.instance = webView;
-    if (previousWebView != null) {
-      addTearDown(() => WebViewPlatform.instance = previousWebView);
-    }
-    final launcher = _Launcher();
-    final previousLauncher = UrlLauncherPlatform.instance;
-    UrlLauncherPlatform.instance = launcher;
-    addTearDown(() => UrlLauncherPlatform.instance = previousLauncher);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-
+    final webView = FortuneWebView();
+    final accepted = Completer<bool>();
+    final browser = FortuneBrowser()..onLaunch = () => accepted.future;
     final ads = _LandingAds();
+    addTearDown(ads.dispose);
+    final session = PSFortuneLandingSession(
+      placement: PSFortunePlacement.quizRewardBanner,
+      landingPage: Uri.parse('https://ads.example.test/quiz'),
+      taskId: 'quiz-offer',
+    );
+    final navigator = GlobalKey<NavigatorState>();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const Text('Quiz page')),
+    );
+    final landing = openPSFortuneLanding(
+      navigator: navigator.currentState!,
+      ads: ads,
+      session: session,
+      title: 'Quiz offer',
+    );
+    await tester.pumpAndSettle();
+    const store = 'https://play.google.com/store/apps/details?id=example';
+    expect(await webView.navigate(store), NavigationDecision.prevent);
+    await tester.pump();
+    expect(browser.launched, [Uri.parse(store)]);
+    leaveForBrowser(tester);
+    returnFromBrowser(tester);
+    await tester.pumpAndSettle();
+    expect(ads.finished, isEmpty);
+    expect(find.byType(PSWebkitview), findsOneWidget);
+
+    // Another route may appear before the delayed launch result arrives.
+    navigator.currentState!.push<void>(
+      MaterialPageRoute(builder: (_) => const Text('Overlay')),
+    );
+    await tester.pumpAndSettle();
+    accepted.complete(true);
+    await tester.pumpAndSettle();
+    await landing;
+    expect(find.text('Overlay'), findsOneWidget);
+    expect(find.byType(PSWebkitview, skipOffstage: false), findsNothing);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Quiz page'), findsOneWidget);
+    leaveForBrowser(tester);
+    returnFromBrowser(tester);
+    await tester.pumpAndSettle();
+    expect(ads.finished, [session]);
+    expect(ads.canceled, isEmpty);
+  });
+
+  testWidgets('FA launches the full URL outside the app and waits for return', (
+    tester,
+  ) async {
+    final accepted = Completer<bool>();
+    final browser = FortuneBrowser()..onLaunch = () => accepted.future;
+    final ads = _LandingAds()..openLandingExternally = true;
+    addTearDown(ads.dispose);
     final session = PSFortuneLandingSession(
       placement: PSFortunePlacement.wheelRewardBanner,
-      landingPage: Uri.parse('https://ads.example.test/landing'),
+      landingPage: Uri.parse(
+        'https://ads.example.test/landing?a=x%26y&b=2#test',
+      ),
       taskId: 'external-offer',
     );
     final navigator = GlobalKey<NavigatorState>();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpWidget(
       MaterialApp(navigatorKey: navigator, home: const Text('Wheel page')),
     );
@@ -209,65 +313,91 @@ void main() {
       navigator: navigator.currentState!,
       ads: ads,
       session: session,
-      title: 'FA offer',
+      title: 'Wheel offer',
     );
     await tester.pumpAndSettle();
-    final landing = find.byType(PSWebkitview);
-    expect(landing, findsOneWidget);
-    expect(ads.opened, [session]);
+    expect(browser.launched, [session.landingPage]);
+    expect(find.byType(PSWebkitview), findsNothing);
+    expect(navigator.currentState!.canPop(), isFalse);
+    expect(ads.opened, isEmpty);
 
-    _backgroundAndResume(tester);
-    await tester.pumpAndSettle();
-    expect(landing, findsOneWidget);
+    // The platform can deliver the result after a quick trip to the browser.
+    leaveForBrowser(tester);
+    returnFromBrowser(tester);
+    await tester.pump();
     expect(ads.finished, isEmpty);
-
-    final external = 'https://play.google.com/store/apps/details?id=example';
-    final decision = await webView.navigate(external);
-    expect(decision, NavigationDecision.prevent);
-    expect(launcher.launched, [
-      (external, PreferredLaunchMode.externalApplication),
-    ]);
-    _backgroundAndResume(tester);
-    await tester.pumpAndSettle();
-    expect(landing, findsOneWidget);
-    expect(ads.finished, isEmpty);
-
-    // The platform may report successful launch after the app has already returned.
-    launcher.result.complete(true);
+    accepted.complete(true);
     await tester.pumpAndSettle();
     await opened;
-    expect(landing, findsNothing);
-    expect(find.text('Wheel page'), findsOneWidget);
+    expect(ads.opened, [session]);
     expect(ads.finished, [session]);
     expect(ads.externalReturns, [true]);
+    expect(ads.canceled, isEmpty);
 
-    _backgroundAndResume(tester);
+    leaveForBrowser(tester);
+    returnFromBrowser(tester);
     await tester.pumpAndSettle();
     expect(ads.finished, [session]);
+  });
+
+  testWidgets('failed or canceled browser launches never verify the task', (
+    tester,
+  ) async {
+    final browser = FortuneBrowser();
+    final ads = _LandingAds()..openLandingExternally = true;
+    addTearDown(ads.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const Text('Home')),
+    );
+    final delayed = Completer<bool>();
+    for (final launch in <Future<bool> Function()>[
+      () async => false,
+      () async => throw PlatformException(code: 'launch_failed'),
+      () async => true,
+      () => delayed.future,
+    ]) {
+      browser.onLaunch = launch;
+      final session = PSFortuneLandingSession(
+        placement: PSFortunePlacement.homeIcon,
+        landingPage: Uri.parse('https://ads.example.test/landing'),
+      );
+      final opening = openPSFortuneLanding(
+        navigator: navigator.currentState!,
+        ads: ads,
+        session: session,
+        title: 'Home offer',
+      );
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 6));
+      await opening;
+      expect(ads.canceled.last, same(session));
+    }
+    delayed.complete(true);
+    leaveForBrowser(tester);
+    returnFromBrowser(tester);
+    await tester.pumpAndSettle();
+    expect(browser.launched, hasLength(4));
+    expect(ads.canceled, hasLength(4));
+    expect(ads.opened, isEmpty);
+    expect(ads.finished, isEmpty);
+    expect(navigator.currentState!.canPop(), isFalse);
+    expect(find.byType(PSWebkitview), findsNothing);
   });
 
   testWidgets(
     'payout keeps the offer rows on external return and the back deep link',
     (tester) async {
-      final messenger = tester.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(adjust, (_) async => null);
-      addTearDown(() => messenger.setMockMethodCallHandler(adjust, null));
-      final webView = _WebView();
-      final previousWebView = WebViewPlatform.instance;
-      WebViewPlatform.instance = webView;
-      if (previousWebView != null) {
-        addTearDown(() => WebViewPlatform.instance = previousWebView);
-      }
-      final launcher = _Launcher()..result.complete(true);
-      final previousLauncher = UrlLauncherPlatform.instance;
-      UrlLauncherPlatform.instance = launcher;
-      addTearDown(() => UrlLauncherPlatform.instance = previousLauncher);
+      final browser = FortuneBrowser();
 
       final oldSink = psFortuneAnalyticsSink;
       final impressions = <(Object?, Object?)>[];
       psFortuneAnalyticsSink = (name, params) {
         if (name == 'fa_impression') {
-          impressions.add((params['page'], params['task_num']));
+          impressions.add((params['page'], params['task_nun_string']));
         }
       };
       addTearDown(() => psFortuneAnalyticsSink = oldSink);
@@ -276,7 +406,7 @@ void main() {
       addTearDown(() => PigTabController.switchTo(previousTab));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
 
-      final ads = _PayoutLandingAds();
+      final ads = _PayoutLandingAds()..openLandingExternally = true;
       addTearDown(ads.dispose);
       addTearDown(ads.payoutOffers.dispose);
       final bytes = base64Decode(fortunePngBase64);
@@ -331,11 +461,12 @@ void main() {
 
       await tester.tap(find.byType(TextButton).first);
       await tester.pumpAndSettle();
-      expect(find.byType(PSWebkitview), findsOneWidget);
-      await webView.navigate(
-        'https://play.google.com/store/apps/details?id=example',
-      );
-      _backgroundAndResume(tester);
+      expect(browser.launched, [ads.payoutOffers.value.first.landingPage]);
+      expect(find.byType(PSWebkitview), findsNothing);
+      leaveForBrowser(tester);
+      await tester.pump(const Duration(minutes: 2));
+      expect(ads.finished, isEmpty);
+      returnFromBrowser(tester);
       await tester.pumpAndSettle();
       expect(find.byType(PSWebkitview), findsNothing);
       expect(ads.finished.single.taskId, 'first');
@@ -375,11 +506,11 @@ void main() {
       final secondOffer = find.text('Task second').evaluate().single;
       await tester.tap(find.byType(TextButton).last);
       await tester.pumpAndSettle();
-      expect(find.byType(PSWebkitview), findsOneWidget);
-      expect(
-        await webView.navigate('piggywalletspinfunpro://back'),
-        NavigationDecision.prevent,
-      );
+      expect(browser.launched, hasLength(2));
+      expect(find.byType(PSWebkitview), findsNothing);
+      leaveForBrowser(tester);
+      routePSExternalDeepLink(PSAppDeepLinkDestination.back);
+      returnFromBrowser(tester);
       await tester.pumpAndSettle();
       expect(PigTabController.currentIndex.value, PigTabController.cashIndex);
       expect(find.byType(PSWebkitview), findsNothing);
@@ -388,27 +519,18 @@ void main() {
         'first',
         'second',
       ]);
-      expect(ads.externalReturns, [true, false]);
+      expect(ads.externalReturns, [true, true]);
       expect(impressions, expectedImpressions);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 }
 
-void _backgroundAndResume(WidgetTester tester) {
-  for (final state in [
-    AppLifecycleState.inactive,
-    AppLifecycleState.hidden,
-    AppLifecycleState.paused,
-    AppLifecycleState.hidden,
-    AppLifecycleState.inactive,
-    AppLifecycleState.resumed,
-  ]) {
-    tester.binding.handleAppLifecycleStateChanged(state);
-  }
-}
-
 class _LandingAds extends PSFortuneAds {
+  final canceled = <PSFortuneLandingSession>[];
+  @override
+  void cancelLanding(PSFortuneLandingSession session) => canceled.add(session);
+
   final opened = <PSFortuneLandingSession>[];
   final finished = <PSFortuneLandingSession>[];
   final externalReturns = <bool>[];
@@ -460,76 +582,4 @@ class _PayoutLandingAds extends _LandingAds {
         taskId: offer.taskId,
         rewardId: offer.rewardId,
       );
-}
-
-class _Launcher extends UrlLauncherPlatform {
-  final launched = <(String, PreferredLaunchMode)>[];
-  final result = Completer<bool>();
-
-  @override
-  Null get linkDelegate => null;
-
-  @override
-  Future<bool> launchUrl(String url, LaunchOptions options) {
-    launched.add((url, options.mode));
-    return result.future;
-  }
-}
-
-class _WebView extends WebViewPlatform {
-  late _Navigation navigation;
-
-  FutureOr<NavigationDecision> navigate(
-    String url, {
-    bool isMainFrame = true,
-  }) =>
-      navigation.handler(NavigationRequest(url: url, isMainFrame: isMainFrame));
-
-  @override
-  PlatformWebViewController createPlatformWebViewController(
-    PlatformWebViewControllerCreationParams params,
-  ) => _Controller(params);
-
-  @override
-  PlatformNavigationDelegate createPlatformNavigationDelegate(
-    PlatformNavigationDelegateCreationParams params,
-  ) => navigation = _Navigation(params);
-
-  @override
-  PlatformWebViewWidget createPlatformWebViewWidget(
-    PlatformWebViewWidgetCreationParams params,
-  ) => _WebViewWidget(params);
-}
-
-class _Controller extends PlatformWebViewController {
-  _Controller(super.params) : super.implementation();
-
-  @override
-  Future<void> setJavaScriptMode(JavaScriptMode javaScriptMode) async {}
-
-  @override
-  Future<void> setPlatformNavigationDelegate(
-    PlatformNavigationDelegate handler,
-  ) async {}
-
-  @override
-  Future<void> loadRequest(LoadRequestParams params) async {}
-}
-
-class _Navigation extends PlatformNavigationDelegate {
-  _Navigation(super.params) : super.implementation();
-
-  late NavigationRequestCallback handler;
-
-  @override
-  Future<void> setOnNavigationRequest(
-    NavigationRequestCallback onNavigationRequest,
-  ) async => handler = onNavigationRequest;
-}
-
-class _WebViewWidget extends PlatformWebViewWidget {
-  _WebViewWidget(super.params) : super.implementation();
-
-  @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
 }

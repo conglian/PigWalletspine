@@ -73,19 +73,32 @@ class PSSDKHelpers {
   PSToponChannel? _adConfigChannel;
   FirebaseRemoteConfig? _adRemoteConfig;
   PSAdRemoteConfig? _activeAdRemote;
-  bool _fortuneAdsPrefetchStarted = false;
+  final _homeReached = Completer<void>();
+  final _fortuneGroupReporter = PSFortuneGroupReporter();
+  PSFortuneConfig? _fortuneAdsConfig;
+  Future<({FortuneAdsHeaders headers, bool isOrganicUser})>? _fortuneAdsContext;
   StreamSubscription<dynamic>? _adjustDeepLinkSubscription;
   int _latestDirectAdjustLink = 0;
 
   Future<void> initSDK() async {
     PSRequestHelpers().startEventRetry();
     startPSFortuneAnalytics();
-    final firebaseReady = _psinitloadFireBase().catchError((Object error) {
-      'Firebase remote config initialization failed: $error'.log();
-    });
+    unawaited(
+      PSFortuneAds.instance.setRewardHandler(grantPSFortuneLandingReward),
+    );
     final adjustReady = _initAdjustSDk().catchError((Object error) {
       'Adjust initialization or attribution lookup failed: $error'.log();
     });
+    final firebaseReady = _psinitloadFireBase(adjustReady).catchError(
+      (Object error) {
+        debugPrint(
+          'app firebase remoteconfig fetch fail stage=instance error=$error',
+        );
+      },
+    );
+    unawaited(
+      _homeReached.future.then((_) => _prefetchFortuneAdsOnHome(adjustReady)),
+    );
     if (Platform.isAndroid) {
       _adjustDeepLinkSubscription ??= _adjustDeepLinkEvents
           .receiveBroadcastStream()
@@ -96,10 +109,6 @@ class PSSDKHelpers {
             },
           );
     }
-    if (!_fortuneAdsPrefetchStarted) {
-      _fortuneAdsPrefetchStarted = true;
-      unawaited(_prefetchFortuneAds(adjustReady, firebaseReady));
-    }
     final adDependenciesReady = Future.wait<void>([
       firebaseReady,
       _initCloudx(),
@@ -109,47 +118,71 @@ class PSSDKHelpers {
     });
   }
 
-  Future<void> _prefetchFortuneAds(
-    Future<void> adjustReady,
-    Future<void> firebaseReady,
-  ) async {
+  void onHomeReached() {
+    if (!_homeReached.isCompleted) _homeReached.complete();
+  }
+
+  Future<void> _prefetchFortuneAdsOnHome(Future<void> adjustReady) async {
+    if (_fortuneAdsConfig != null) return;
+    PSFortuneConfig? bundled;
     try {
-      final isOrganicUser = _fortuneAdsOrganicUser(adjustReady);
-      final ads = PSFortuneAds.instance;
-      // 先注册发奖回调，再启动预取，以便恢复已确认的待发奖励。
-      ads.setRewardHandler(grantPSFortuneLandingReward);
-      await firebaseReady;
-      final config = await _loadFortuneConfig();
-      var headers = await FortuneAdsHeaders.fromDevice(
-        fallbackCountryCode: PSLocale.current.country,
+      bundled = await PSFortuneConfig.loadBundled();
+    } catch (error) {
+      debugPrint(
+        '[FortuneAds] fa_config bundled load failed type=${error.runtimeType}',
       );
-      while (headers.packageName.isEmpty || headers.userId.isEmpty) {
-        final reason = headers.packageName.isEmpty
-            ? 'missing_package_name'
-            : 'missing_user_id';
-        unawaited(PSFortuneAdsLog.instance.write({
+    }
+    _maybePrefetchFortuneAds(adjustReady, bundled: bundled);
+  }
+
+  Future<({FortuneAdsHeaders headers, bool isOrganicUser})> _prepareFortuneAds(
+    Future<void> adjustReady,
+  ) async {
+    final isOrganicUser = _fortuneAdsOrganicUser(adjustReady);
+    var headers = await FortuneAdsHeaders.fromDevice(
+      fallbackCountryCode: PSLocale.current.country,
+    );
+    while (headers.packageName.isEmpty || headers.userId.isEmpty) {
+      final reason = headers.packageName.isEmpty
+          ? 'missing_package_name'
+          : 'missing_user_id';
+      unawaited(
+        PSFortuneAdsLog.instance.write({
           'event': 'failed',
           'source': 'prefetch',
           'reason': reason,
-        }));
-        await Future<void>.delayed(const Duration(seconds: 1));
-        headers = await FortuneAdsHeaders.fromDevice(
-          fallbackCountryCode: PSLocale.current.country,
-        );
-      }
+        }),
+      );
+      await Future<void>.delayed(const Duration(seconds: 1));
+      headers = await FortuneAdsHeaders.fromDevice(
+        fallbackCountryCode: PSLocale.current.country,
+      );
+    }
 
-      final initiallyOrganic = await isOrganicUser;
+    return (headers: headers, isOrganicUser: await isOrganicUser);
+  }
+
+  Future<void> _prefetchFortuneAds(
+    Future<void> adjustReady,
+    PSFortuneConfig config,
+  ) async {
+    try {
+      final context = await (_fortuneAdsContext ??= _prepareFortuneAds(
+        adjustReady,
+      ));
+      // 设备信息未就绪期间可能收到新配置，只应用最新的一份。
+      if (!identical(config, _fortuneAdsConfig)) return;
       final provider = PSLocalProvider.instance;
-      await ads.prefetch(
-        headers: headers,
-        isOrganicUser: initiallyOrganic,
+      await PSFortuneAds.instance.prefetch(
+        headers: context.headers,
+        isOrganicUser: context.isOrganicUser,
         isNewUser: provider.isFortuneFirstDay(),
         payoutTaskCount: config.taskNum,
         currentTargeting: (_) {
           final channel = _toponChannel;
           return (
             isOrganicUser: channel == null
-                ? initiallyOrganic
+                ? context.isOrganicUser
                 : channel == PSToponChannel.organic,
             isNewUser: provider.isFortuneFirstDay(),
             payoutTaskCount: config.taskNum,
@@ -158,6 +191,10 @@ class PSSDKHelpers {
         placements: config.placements,
       );
     } catch (error) {
+      if (identical(config, _fortuneAdsConfig)) {
+        _fortuneAdsConfig = null;
+        _fortuneAdsContext = null;
+      }
       unawaited(
         PSFortuneAdsLog.instance.write({
           'event': 'failed',
@@ -168,23 +205,49 @@ class PSSDKHelpers {
     }
   }
 
-  Future<PSFortuneConfig> _loadFortuneConfig() async {
+  void _maybePrefetchFortuneAds(
+    Future<void> adjustReady, {
+    FirebaseRemoteConfig? remote,
+    PSFortuneConfig? bundled,
+  }) {
     const key = PSFortuneConfig.remoteKey;
-    String? remoteValue;
+    PSFortuneConfig? remoteConfig;
+    String? remoteSource;
+    String? fetchStatus;
     try {
-      final value = FirebaseRemoteConfig.instance.getValue(key);
-      if (value.source == ValueSource.valueRemote) {
-        remoteValue = value.asString();
-      }
+      final firebase = remote ?? FirebaseRemoteConfig.instance;
+      final value = firebase.getValue(key);
+      remoteConfig = PSFortuneConfig.fromRemote(value);
+      remoteSource = value.source.name;
+      fetchStatus = firebase.lastFetchStatus.name;
     } catch (error) {
       'app firebase remoteconfig $key error ${error.runtimeType}'.log();
     }
-    final config = await PSFortuneConfig.load(remoteValue: remoteValue);
+    final config = remoteConfig ?? bundled;
+    final source = remoteConfig == null && bundled != null
+        ? 'bundled'
+        : remoteSource ?? 'unavailable';
+    final enabled = config?.placements.map((item) => item.name).join(',') ?? '';
     debugPrint(
-      '[FortuneAds] $key enabled=${config.placements.map((item) => item.name).join(',')} '
-      'task_num=${config.taskNum}',
+      '[FortuneAds] $key enabled=$enabled source=$source '
+      'fetch_status=$fetchStatus switches=${config?.switches} '
+      'task_num=${config?.taskNum} fa_group=${config?.faGroup} '
+      'h5_open=${config?.h5Open}',
     );
-    return config;
+    final previous = _fortuneAdsConfig;
+    // 本地兜底只能用于首次选择，不能覆盖已激活的远程配置。
+    if (config == null || (remoteConfig == null && previous != null)) return;
+    // 打开方式和分组独立于广告位开关，变更时无需重新请求广告。
+    PSFortuneAds.instance.openLandingExternally = config.h5Open == 1;
+    unawaited(_fortuneGroupReporter.report(config.faGroup));
+    if (previous != null &&
+        previous.taskNum == config.taskNum &&
+        listEquals(previous.placements, config.placements)) {
+      return;
+    }
+    _fortuneAdsConfig = config;
+    if (config.placements.isEmpty && _fortuneAdsContext == null) return;
+    unawaited(_prefetchFortuneAds(adjustReady, config));
   }
 
   Future<bool> _fortuneAdsOrganicUser(Future<void> adjustReady) async {
@@ -323,7 +386,7 @@ class PSSDKHelpers {
     ads.psPigAdModel = model;
     if (selected != null && !sameRemote) {
       'app firebase remoteconfig selected ${selected.key}'.log();
-      reportPSAdGroup(model);
+      unawaited(reportPSAdGroup(model));
     } else if (selected == null) {
       setPSAdGroupProperties(model);
     }
@@ -438,26 +501,61 @@ class PSSDKHelpers {
     if (resolvedDestination != null) routePSExternalDeepLink(resolvedDestination);
   }
 
-  Future<void> _psinitloadFireBase() async {
+  Future<void> _psinitloadFireBase(Future<void> adjustReady) async {
     final remoteConfig = FirebaseRemoteConfig.instance;
     "app firebase init".log();
     "app firebase loading".log();
+    const fetchLog = 'app firebase remoteconfig fetch';
+    final attempt = sj_remoteConfigTryCount + 1;
+    final elapsed = Stopwatch()..start();
+    var stage = 'ensureInitialized';
+    debugPrint('$fetchLog start attempt=$attempt stage=$stage');
+    final pendingLog = Timer(_remoteConfigTimeout, () {
+      debugPrint(
+        '$fetchLog pending attempt=$attempt stage=$stage '
+        'elapsed_ms=${elapsed.elapsedMilliseconds}',
+      );
+    });
     try {
       try {
         await remoteConfig.ensureInitialized();
         _adRemoteConfig = remoteConfig;
+        stage = 'applyCachedRewardConfig';
         await _applyFortuneRewardConfig(remoteConfig);
+        if (_homeReached.isCompleted) {
+          _maybePrefetchFortuneAds(adjustReady, remote: remoteConfig);
+        }
+        stage = 'setConfigSettings';
         await remoteConfig.setConfigSettings(
           RemoteConfigSettings(
             fetchTimeout: _remoteConfigTimeout,
             minimumFetchInterval: const Duration(hours: 1),
           ),
         );
-        await remoteConfig.fetchAndActivate();
+        stage = 'fetchAndActivate';
+        debugPrint(
+          '$fetchLog request attempt=$attempt elapsed_ms=${elapsed.elapsedMilliseconds}',
+        );
+        final activated = await remoteConfig.fetchAndActivate();
+        debugPrint(
+          '$fetchLog success attempt=$attempt activated=$activated '
+          'fetch_status=${remoteConfig.lastFetchStatus.name} '
+          'last_fetch_at=${remoteConfig.lastFetchTime.toUtc().toIso8601String()} '
+          'elapsed_ms=${elapsed.elapsedMilliseconds}',
+        );
+      } catch (error) {
+        debugPrint(
+          '$fetchLog fail attempt=$attempt stage=$stage '
+          'elapsed_ms=${elapsed.elapsedMilliseconds} error=$error',
+        );
+        rethrow;
       } finally {
+        pendingLog.cancel();
+        elapsed.stop();
         // Offline requests can use the last activated copy.
         _activateAdConfig();
         await _applyFortuneRewardConfig(remoteConfig);
+        _maybePrefetchFortuneAds(adjustReady, remote: remoteConfig);
       }
 
       final gp152_pig_number = remoteConfig
@@ -540,7 +638,7 @@ class PSSDKHelpers {
       sj_remoteConfigTryCount += 1;
       if (sj_remoteConfigTryCount <= 60) {
         Future.delayed(Duration(seconds: 1), () {
-          _psinitloadFireBase();
+          _psinitloadFireBase(adjustReady);
         });
       } else {
         // PSPigAds().init();

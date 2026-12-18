@@ -3,6 +3,22 @@ import 'PSTBAEventTool.dart';
 
 void Function(String, Map<String, dynamic>)? psFortuneAnalyticsSink;
 
+/// 缓存配置和新配置可能先后到达，按顺序写入同一个 TBA 用户属性。
+class PSFortuneGroupReporter {
+  String? _lastReported;
+  Future<void> _pending = Future<void>.value();
+
+  Future<void> report(String group) {
+    if (group.isEmpty) return Future<void>.value();
+    return _pending = _pending.then((_) async {
+      if (group == _lastReported) return;
+      if (await ps_user_event_fire('fa_group', group)) {
+        _lastReported = group;
+      }
+    });
+  }
+}
+
 void startPSFortuneAnalytics() {
   psFortuneAnalyticsSink = ps_event_fire;
   final ads = PSFortuneAds.instance;
@@ -24,17 +40,16 @@ void reportPSFortuneEvent(
     return;
   }
 
-  final taskNum = switch (placement) {
+  final placementName = switch (placement) {
     PSFortunePlacement.homeIcon => 'home_icon',
     PSFortunePlacement.quizIcon => 'quiz_icon',
     PSFortunePlacement.wheelIcon => 'wheel_icon',
     PSFortunePlacement.tasks => 'cash_task',
-    // 埋点版位按 1.0.7 迭代文档第 4 节定义，独立于 fa_config 的开关键。
-    PSFortunePlacement.quizRewardBanner => 'wheelpop_banner',
-    PSFortunePlacement.wheelRewardBanner => 'quizpop_banner',
+    PSFortunePlacement.quizRewardBanner => 'quizpop_banner',
+    PSFortunePlacement.wheelRewardBanner => 'wheelpop_banner',
     PSFortunePlacement.wheelBanner => null,
   };
-  if (taskNum == null) return;
+  if (placementName == null) return;
 
   final page = switch (placement) {
     PSFortunePlacement.homeIcon => 'home',
@@ -51,7 +66,7 @@ void reportPSFortuneEvent(
   };
   sink(name, {
     if (hasPage || name == 'fa_request' || name == 'fa_return' || isRevenue)
-      'task_num': taskNum,
+      psTbaTaskKey: placementName,
     if (hasPage && page != null) 'page': page,
     if (isRevenue) 'revenue': revenue,
   });

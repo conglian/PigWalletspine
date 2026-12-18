@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'fortune_ads.dart';
 import 'ps_fortune_ads_log.dart';
+import 'retry_store.dart';
 import 'session_store.dart';
 import 'tracking_queue.dart';
 
@@ -214,10 +215,15 @@ class PSFortuneLandingSession {
 }
 
 class _PlacementResult {
-  const _PlacementResult({this.creative, this.payoutOffers = const []});
+  const _PlacementResult({
+    this.creative,
+    this.payoutOffers = const [],
+    this.requestFailed = false,
+  });
 
   final PSFortuneCreative? creative;
   final List<PSFortunePayoutOffer> payoutOffers;
+  final bool requestFailed;
 }
 
 /// 管理任务广告的版位、曝光点击、落地页会话和待发奖记录。
@@ -279,10 +285,14 @@ class PSFortuneAds {
   );
 
   Future<void>? _startup;
+  late FutureOr<PSFortuneRequestTargeting> Function(PSFortunePlacement)
+  _currentTargeting;
+  Future<void>? _retryDrain;
   Future<void>? _payoutRefresh;
   Future<void>? _payoutRefill;
   FortuneAds? _api;
   FortuneSessionStore? _sessionStore;
+  FortuneRetryStore? _retryStore;
   PSFortuneLandingSession? _backgroundLanding;
   Future<_PlacementResult?> Function(PSFortunePlacement)? _loadPlacement;
   Future<bool> Function(PSFortuneRewardRequest)? _rewardHandler;
@@ -291,6 +301,7 @@ class PSFortuneAds {
   bool _disposed = false;
   int _payoutTaskCount = 1;
   int _nextMediaRequestId = 0;
+  static final _trackingProcessId = DateTime.now().microsecondsSinceEpoch;
   static int _nextTrackingEventId = 0;
 
   ValueListenable<PSFortuneCreative?> creative(PSFortunePlacement placement) =>
@@ -299,6 +310,9 @@ class PSFortuneAds {
   ValueListenable<List<PSFortunePayoutOffer>> get payoutOffers => _payoutOffers;
 
   int get payoutTaskCount => _payoutTaskCount;
+
+  /// 下次打开落地页时使用，不影响已打开的页面和当前广告批次。
+  bool openLandingExternally = false;
 
   /// 每个入口在本次进程中只上报第一次真实曝光。
   bool claimFirstImpression(
@@ -343,17 +357,18 @@ class PSFortuneAds {
     }
   }
 
-  void setRewardHandler(
+  Future<void> setRewardHandler(
     Future<bool> Function(PSFortuneRewardRequest)? handler,
   ) {
     _rewardHandler = handler;
-    if (handler != null) _resumePendingLandings();
+    return _resumePendingLandings();
   }
 
   /// 回到前台时核验进入后台前最后打开的广告落地页。
   void setAppForeground(bool foreground) {
     if (_disposed || _foreground == foreground) return;
     _foreground = foreground;
+    if (foreground) unawaited(_retryPending());
     _tracking.setForeground(foreground);
     _api?.setTrackingForeground(foreground);
     if (!foreground) {
@@ -365,7 +380,7 @@ class PSFortuneAds {
     }
     final session = _backgroundLanding;
     _backgroundLanding = null;
-    _resumePendingLandings();
+    unawaited(_resumePendingLandings());
     if (session == null || !_isActiveLanding(session) || session._finishing) {
       return;
     }
@@ -383,7 +398,7 @@ class PSFortuneAds {
     _mediaClient.close();
   }
 
-  /// 在本次进程启动时并行预取 [placements] 中的任务版位。
+  /// 启动时预取。配置更新只补拉新开启的版位，保留未完成的提现批次。
   Future<void> prefetch({
     required FortuneAdsHeaders headers,
     required bool isOrganicUser,
@@ -392,27 +407,44 @@ class PSFortuneAds {
     FutureOr<PSFortuneRequestTargeting> Function(PSFortunePlacement)?
     currentTargeting,
     Iterable<PSFortunePlacement> placements = PSFortunePlacement.values,
-  }) => _startup ??= _prefetch(
-    headers,
-    payoutTaskCount,
-    currentTargeting ??
+  }) async {
+    if (_disposed) return;
+    _currentTargeting =
+        currentTargeting ??
         (_) => (
           isOrganicUser: isOrganicUser,
           isNewUser: isNewUser,
           payoutTaskCount: payoutTaskCount,
-        ),
-    placements,
-  );
+        );
+    final next = placements.toSet();
+    final added = next.difference(_enabledPlacements);
+    final removed = _enabledPlacements.difference(next);
+    _enabledPlacements = next;
+    if (_startup == null || added.contains(PSFortunePlacement.tasks)) {
+      _payoutTaskCount = _positiveTaskCount(payoutTaskCount);
+    }
+    _startup ??= _initialize(headers);
+    for (final placement in removed) {
+      _refreshTokens.remove(placement);
+      _exposedCreatives.remove(placement);
+      if (placement == PSFortunePlacement.tasks) {
+        _initialPayoutImpressionIds.clear();
+        _payoutOffers.value = const [];
+      } else {
+        _active[placement]!.value = null;
+      }
+    }
+    for (final placement in added) {
+      _initialOffers[placement] ??= _loadInitialOffer(placement).whenComplete(
+        () {
+          _initialOffers.remove(placement);
+        },
+      );
+    }
+    await Future.wait([_startup!, ..._initialOffers.values]);
+  }
 
-  Future<void> _prefetch(
-    FortuneAdsHeaders headers,
-    int payoutTaskCount,
-    FutureOr<PSFortuneRequestTargeting> Function(PSFortunePlacement)
-    currentTargeting,
-    Iterable<PSFortunePlacement> placements,
-  ) async {
-    _payoutTaskCount = _positiveTaskCount(payoutTaskCount);
-    _enabledPlacements = placements.toSet();
+  Future<void> _initialize(FortuneAdsHeaders headers) async {
     final api =
         _createApi?.call(headers) ??
         FortuneAds(headers: () => headers, requestLogger: _log);
@@ -421,37 +453,102 @@ class PSFortuneAds {
     final directory = _openCache();
     final sessionDirectory = _openLandingJournal(headers);
     final store = _sessionStore = FortuneSessionStore(() => sessionDirectory);
+    _retryStore = FortuneRetryStore(() => sessionDirectory);
     final restore = _restoreLandingJournal(store);
 
     Future<_PlacementResult?> load(PSFortunePlacement placement) async {
       await restore;
+      if (_disposed || !_enabledPlacements.contains(placement)) return null;
       return _load(
         api,
         directory,
         placement,
-        currentTargeting,
+        _currentTargeting,
         appVersion: headers.appVersion,
       );
     }
 
     _loadPlacement = load;
-    Future<void> loadInitialOffer(PSFortunePlacement placement) async {
-      final result = await _requestOffer(placement);
-      if (result == null || _disposed) return;
-      _publish(placement, result);
-      if (placement == PSFortunePlacement.tasks) {
-        _initialPayoutImpressionIds.addAll(
-          _payoutOffers.value.map((offer) => offer.rewardId),
-        );
-      }
-    }
+    await Future.wait([restore, _retryPending()]);
+  }
 
-    for (final placement in _enabledPlacements) {
-      _initialOffers[placement] = loadInitialOffer(placement).whenComplete(() {
-        _initialOffers.remove(placement);
-      });
+  Future<void> _loadInitialOffer(PSFortunePlacement placement) async {
+    final result = await _requestOffer(placement);
+    if (result == null ||
+        _disposed ||
+        !_enabledPlacements.contains(placement)) {
+      return;
     }
-    await Future.wait([restore, ..._initialOffers.values]);
+    _publish(placement, result);
+    if (placement == PSFortunePlacement.tasks) {
+      _initialPayoutImpressionIds.addAll(
+        _payoutOffers.value.map((offer) => offer.rewardId),
+      );
+    }
+  }
+
+  Future<void> _retryPending() {
+    final store = _retryStore;
+    if (store == null || _loadPlacement == null || !_foreground || _disposed) {
+      return Future<void>.value();
+    }
+    return _retryDrain ??= _drainRetries(store).whenComplete(() {
+      _retryDrain = null;
+    });
+  }
+
+  Future<void> _drainRetries(FortuneRetryStore store) async {
+    final entries = await store.snapshot();
+    await Future.wait([
+      for (final entry in entries.entries) _retryRecord(store, entry),
+    ]);
+  }
+
+  Future<void> _retryRecord(
+    FortuneRetryStore store,
+    MapEntry<String, Map<String, dynamic>> entry,
+  ) async {
+    if (!_foreground || _disposed) return;
+    final record = entry.value;
+    final placement = PSFortunePlacement.values
+        .asNameMap()[record['placement']];
+    final name = record['name'];
+    final url = _webUri(record['url']);
+    // 旧版缓存的启动请求不再补发，只保留曝光和点击。
+    if (entry.key.startsWith('startup:') ||
+        placement == null ||
+        url == null ||
+        (name != 'impression' && name != 'click')) {
+      await store.remove(entry.key);
+      return;
+    }
+    if (!await _claimRetry(store, entry)) return;
+    try {
+      await _sendTracking(
+        FortuneTrackingEvent(
+          id: entry.key,
+          placement: placement.name,
+          name: name as String,
+          url: url,
+        ),
+        2,
+      );
+    } catch (_) {
+      // The failed replay has already been removed from persistent storage.
+    }
+  }
+
+  Future<bool> _claimRetry(
+    FortuneRetryStore store,
+    MapEntry<String, Map<String, dynamic>> entry,
+  ) async {
+    // Claim the persisted retry before sending so a restart cannot replay it again.
+    if (!_foreground || _disposed || !await store.remove(entry.key)) {
+      return false;
+    }
+    if (_foreground && !_disposed) return true;
+    await store.put(entry.key, entry.value);
+    return false;
   }
 
   Future<_PlacementResult?> _requestOffer(PSFortunePlacement placement) {
@@ -459,7 +556,20 @@ class PSFortuneAds {
     if (_disposed || load == null || !_enabledPlacements.contains(placement)) {
       return Future.value(null);
     }
-    return _requests[placement] ??= load(placement).whenComplete(() {
+    Future<_PlacementResult?> loadWithRetry() async {
+      final result = await load(placement);
+      if (_disposed || !_enabledPlacements.contains(placement)) return null;
+      if (result != null && !result.requestFailed) return result;
+      _log({
+        'event': 'retry',
+        'source': 'offer',
+        'placement': placement.name,
+        'attempt': 2,
+      });
+      return load(placement);
+    }
+
+    return _requests[placement] ??= loadWithRetry().whenComplete(() {
       _requests.remove(placement);
     });
   }
@@ -473,7 +583,7 @@ class PSFortuneAds {
   }
 
   Future<void> _refreshPlacement(PSFortunePlacement placement) async {
-    if (_disposed || _loadPlacement == null) return;
+    if (_disposed || !_enabledPlacements.contains(placement)) return;
     final token = _refreshTokens[placement] = Object();
     await _initialOffers[placement];
     if (_disposed || !identical(_refreshTokens[placement], token)) {
@@ -814,14 +924,14 @@ class PSFortuneAds {
         });
   }
 
-  void _resumePendingLandings({bool recoverUnverified = false}) {
+  Future<void> _resumePendingLandings({bool recoverUnverified = false}) async {
     if (!_foreground || _rewardHandler == null) return;
-    for (final session in _pendingLandings.values) {
-      if ((session._verified || recoverUnverified) &&
-          !_isActiveLanding(session)) {
-        unawaited(_checkPendingLanding(session, _rewardHandler));
-      }
-    }
+    await Future.wait([
+      for (final session in _pendingLandings.values)
+        if ((session._verified || recoverUnverified) &&
+            !_isActiveLanding(session))
+          _checkPendingLanding(session, _rewardHandler),
+    ]);
   }
 
   Future<void> _restoreLandingJournal(FortuneSessionStore store) async {
@@ -871,7 +981,7 @@ class PSFortuneAds {
         ).._verified = row['verified'] == true;
       }
     }
-    _resumePendingLandings(recoverUnverified: true);
+    unawaited(_resumePendingLandings(recoverUnverified: true));
   }
 
   Future<void> _saveLandingJournal() async {
@@ -1377,6 +1487,7 @@ class PSFortuneAds {
     final isTaskList = placement == PSFortunePlacement.tasks;
     try {
       final targeting = await currentTargeting(placement);
+      if (_disposed || !_enabledPlacements.contains(placement)) return null;
       if (isTaskList) {
         _payoutTaskCount = _positiveTaskCount(targeting.payoutTaskCount);
       }
@@ -1434,7 +1545,7 @@ class PSFortuneAds {
           'status': response.statusCode,
           'reason': 'invalid_offer_body',
         });
-        return const _PlacementResult();
+        return const _PlacementResult(requestFailed: true);
       }
 
       if (rows == null) {
@@ -1445,7 +1556,7 @@ class PSFortuneAds {
           'businessCode': businessCode is int ? businessCode : null,
           'reason': 'invalid_task_list',
         });
-        return const _PlacementResult();
+        return const _PlacementResult(requestFailed: true);
       }
       if (isTaskList) {
         await _save(file, offer);
@@ -1727,31 +1838,45 @@ class PSFortuneAds {
     }
   }
 
-  // 任务广告按 drive 下发的完整追踪 URL 发送一次。
+  // 任务广告按 drive 下发的完整追踪 URL 发送。
   Future<void> _report(Uri? uri, String event, PSFortunePlacement placement) =>
       uri == null
       ? Future<void>.value()
       : _tracking.enqueue(
           FortuneTrackingEvent(
-            id: 'task-${++_nextTrackingEventId}',
+            id: 'task-$_trackingProcessId-${++_nextTrackingEventId}',
             placement: placement.name,
             name: event,
             url: uri,
           ),
         );
 
-  Future<bool> _sendTracking(FortuneTrackingEvent event, int attempt) => _send(
-    event.name,
-    PSFortunePlacement.values.byName(event.placement),
-    event.url,
-    (response) async {
-      await _readTrackingResult(response);
-      return response.statusCode >= 200 && response.statusCode < 300;
-    },
-    followRedirects: false,
-    eventId: event.id,
-    attempt: attempt,
-  );
+  Future<bool> _sendTracking(FortuneTrackingEvent event, int attempt) async {
+    var succeeded = false;
+    try {
+      succeeded = await _send(
+        event.name,
+        PSFortunePlacement.values.byName(event.placement),
+        event.url,
+        (response) async {
+          await _readTrackingResult(response);
+          return response.statusCode >= 200 && response.statusCode < 300;
+        },
+        followRedirects: false,
+        eventId: event.id,
+        attempt: attempt,
+      );
+      return succeeded;
+    } finally {
+      if (!succeeded && attempt == 1) {
+        await _retryStore?.put(event.id, {
+          'placement': event.placement,
+          'name': event.name,
+          'url': event.url.toString(),
+        });
+      }
+    }
+  }
 
   static Future<Object?> _readTrackingResult(
     http.StreamedResponse response,

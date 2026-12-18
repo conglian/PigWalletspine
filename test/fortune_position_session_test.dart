@@ -218,7 +218,7 @@ void main() {
       final nextSession = ads.beginCreativeClick(replacement)!;
       ads.markLandingOpened(nextSession);
       await ads.finishLanding(nextSession);
-      expect(offerRequests, 3);
+      expect(offerRequests, 4);
       expect(placementState.value, isNull);
     },
   );
@@ -749,18 +749,18 @@ void main() {
           events.add({'name': name, ...fields});
       addTearDown(() => psFortuneAnalyticsSink = previousSink);
 
-      for (final (placement, taskNum, amount) in [
+      for (final (placement, placementName, amount) in [
         (PSFortunePlacement.homeIcon, 'home_icon', 3),
         (PSFortunePlacement.quizIcon, 'quiz_icon', 1),
         (PSFortunePlacement.wheelIcon, 'wheel_icon', 2),
         (PSFortunePlacement.tasks, 'cash_task', 12.5),
-        (PSFortunePlacement.wheelRewardBanner, 'quizpop_banner', 2.25),
-        (PSFortunePlacement.quizRewardBanner, 'wheelpop_banner', 5),
+        (PSFortunePlacement.wheelRewardBanner, 'wheelpop_banner', 2.25),
+        (PSFortunePlacement.quizRewardBanner, 'quizpop_banner', 5),
       ]) {
         reportPSFortuneEvent('fa_revenue', placement, revenue: amount);
         expect(events.last, {
           'name': 'fa_revenue',
-          'task_num': taskNum,
+          'task_nun_string': placementName,
           'revenue': amount,
         });
       }
@@ -799,14 +799,14 @@ void main() {
     }
 
     expect(events, {
-      'fa_request': {'task_num': 'cash_task'},
-      'fa_return': {'task_num': 'cash_task'},
+      'fa_request': {'task_nun_string': 'cash_task'},
+      'fa_return': {'task_nun_string': 'cash_task'},
       'fa_return_fail': <String, dynamic>{},
       'fa_chance': <String, dynamic>{},
-      'fa_impression': {'task_num': 'cash_task', 'page': 'cash'},
-      'fa_click': {'task_num': 'cash_task', 'page': 'cash'},
-      'fa_task_complete': {'task_num': 'cash_task', 'page': 'cash'},
-      'fa_revenue': {'task_num': 'cash_task', 'revenue': 0.45},
+      'fa_impression': {'task_nun_string': 'cash_task', 'page': 'cash'},
+      'fa_click': {'task_nun_string': 'cash_task', 'page': 'cash'},
+      'fa_task_complete': {'task_nun_string': 'cash_task', 'page': 'cash'},
+      'fa_revenue': {'task_nun_string': 'cash_task', 'revenue': 0.45},
     });
   });
 }

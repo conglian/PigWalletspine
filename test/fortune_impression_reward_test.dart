@@ -4,15 +4,149 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fortune_ads/fortune_ads.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:piggywalletspinearn/PSTool/ps_WebKitView.dart';
+import 'package:piggywalletspinearn/PSTool/ps_fortune_landing.dart';
 
 import 'fixtures/fortune_ad_images.dart';
+import 'fixtures/fortune_browser.dart';
+import 'fixtures/fortune_webview.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final external in [false, true]) {
+    for (final placement in [
+      PSFortunePlacement.homeIcon,
+      PSFortunePlacement.quizIcon,
+      PSFortunePlacement.wheelIcon,
+      PSFortunePlacement.quizRewardBanner,
+      PSFortunePlacement.wheelRewardBanner,
+      PSFortunePlacement.tasks,
+    ]) {
+      testWidgets(
+        '${placement.name} checks once per return with h5_open=${external ? 1 : 0}',
+        (tester) async {
+          final browser = FortuneBrowser();
+          if (!external) FortuneWebView();
+          final navigator = GlobalKey<NavigatorState>();
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpWidget(
+            MaterialApp(navigatorKey: navigator, home: const SizedBox()),
+          );
+          final payout = placement == PSFortunePlacement.tasks;
+          // Flutter uses the engine to decode creative images.
+          final fixture = (await tester.runAsync(
+            () => _Fixture.create(
+              placement: placement,
+              memoryOnly: true,
+              payoutTaskCount: payout ? 2 : 1,
+            ),
+          ))!;
+          final ads = fixture.ads..openLandingExternally = external;
+          final lifecycle = AppLifecycleListener(
+            onHide: () => ads.setAppForeground(false),
+            onResume: () => ads.setAppForeground(true),
+          );
+          addTearDown(lifecycle.dispose);
+
+          Future<void> visit(PSFortuneLandingSession session) async {
+            final beforeChecks = fixture.statusRequests.length;
+            final beforeOffers = fixture.offerRequests;
+            late Future<void> opening;
+            await tester.runAsync(() async {
+              opening = openPSFortuneLanding(
+                navigator: navigator.currentState!,
+                ads: ads,
+                session: session,
+                title: 'Test offer',
+                onCompleted: (reward) async {
+                  fixture.rewardRequests.add(reward);
+                  return true;
+                },
+              );
+              await Future<void>.delayed(Duration.zero);
+            });
+            await tester.pumpAndSettle();
+            if (external) {
+              expect(browser.launched.last, session.landingPage);
+              expect(find.byType(PSWebkitview), findsNothing);
+              leaveForBrowser(tester);
+            } else {
+              expect(browser.launched, isEmpty);
+              expect(find.byType(PSWebkitview), findsOneWidget);
+              // A plain foreground transition leaves the WebView open.
+              leaveForBrowser(tester);
+              returnFromBrowser(tester);
+            }
+            await tester.pumpAndSettle();
+            expect(fixture.statusRequests, hasLength(beforeChecks));
+            expect(fixture.offerRequests, beforeOffers);
+            if (external) {
+              returnFromBrowser(tester);
+            } else {
+              await tester.tap(find.byIcon(Icons.arrow_back));
+            }
+            await tester.pumpAndSettle();
+            await tester.runAsync(
+              () => opening.timeout(const Duration(seconds: 5)),
+            );
+            expect(find.byType(PSWebkitview), findsNothing);
+            expect(fixture.statusRequests, hasLength(beforeChecks + 1));
+            expect(fixture.statusRequests.last, [session.taskId]);
+          }
+
+          fixture.status = [_status(type: 0, progress: 3)];
+          await visit(
+            payout
+                ? ads.beginPayoutClick(ads.payoutOffers.value.first)!
+                : ads.beginCreativeClick(ads.creative(placement).value!)!,
+          );
+          leaveForBrowser(tester);
+          returnFromBrowser(tester);
+          await tester.pumpAndSettle();
+          expect(fixture.statusRequests, [
+            [_taskId],
+          ]);
+          expect(fixture.rewardRequests, isEmpty);
+          expect(fixture.offerPlacementRequests, [
+            placement.tag,
+            if (!payout) placement.tag,
+          ]);
+          if (!payout) return;
+
+          final [first, second] = ads.payoutOffers.value;
+          expect(first.progress, 3);
+          fixture.status = [_status(type: 1, progress: 10)];
+          await visit(ads.beginPayoutClick(first)!);
+          expect(ads.payoutOffers.value.first.completed, isTrue);
+          expect(ads.payoutOffers.value.last, same(second));
+          expect(fixture.offerRequests, 1);
+          fixture.status = [
+            _status(
+              type: 1,
+              taskId: 'second-task',
+              creativeId: 'second-creative',
+              progress: 10,
+            ),
+          ];
+          await visit(ads.beginPayoutClick(second)!);
+          expect(fixture.offerRequests, 2);
+          expect(ads.payoutOffers.value.single.taskId, 'replacement-task');
+          expect(fixture.rewardRequests.map((reward) => reward.taskId), [
+            _taskId,
+            'second-task',
+          ]);
+        },
+      );
+    }
+  }
 
   test('a completed first impression credits exactly once', () async {
     final fixture = await _Fixture.create();
@@ -44,7 +178,7 @@ void main() {
     expect(ads.creative(_bannerPlacement).value, same(creative));
   });
 
-  testWidgets('failed task checks and completed batch refill do not retry', (
+  testWidgets('only the failed offer refill retries once immediately', (
     tester,
   ) async {
     const placement = PSFortunePlacement.tasks;
@@ -80,9 +214,10 @@ void main() {
     });
     await tester.pump(Duration.zero);
     await refreshing;
+    expect(fixture.offerRequests, 3);
     await tester.pump(const Duration(seconds: 30));
 
-    expect(fixture.offerRequests, 2);
+    expect(fixture.offerRequests, 3);
     expect(fixture.statusRequests, [
       [_taskId],
       [_taskId],
@@ -377,6 +512,7 @@ class _Fixture {
     List<PSFortunePlacement> otherPlacements = const [],
     Future<bool> Function(PSFortuneRewardRequest)? onReward,
     bool memoryOnly = false,
+    int payoutTaskCount = 1,
   }) async {
     const headers = FortuneAdsHeaders(
       packageName: 'test.app',
@@ -414,6 +550,7 @@ class _Fixture {
       headers: headers,
       isOrganicUser: true,
       isNewUser: false,
+      payoutTaskCount: payoutTaskCount,
       placements: [placement, ...otherPlacements],
     );
     return fixture;
@@ -445,6 +582,7 @@ class _Fixture {
         'music': taskId,
         'dirt': 'https://ads.example.test/$taskId',
         'animal': 'Example offer',
+        if (placement.isIcon) 'peace': 1,
         'picture': {'while': 'https://ads.example.test/$taskId/image.png'},
         'bread': 0,
         'rope': 10,
@@ -452,7 +590,19 @@ class _Fixture {
     };
     return _json({
       'stay': 200,
-      'pizza': [offer],
+      'pizza': [
+        offer,
+        if (first &&
+            placement == PSFortunePlacement.tasks &&
+            request.uri.queryParameters['requirem'] == '2')
+          {
+            'stuff': {
+              'music': 'second-task',
+              'transiti': 'second-creative',
+              'dirt': 'https://ads.example.test/second-task',
+            },
+          },
+      ],
     });
   }
 }

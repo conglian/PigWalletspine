@@ -7,6 +7,22 @@ import 'package:piggywalletspinearn/PSTool/ps_extension_help.dart';
 
 import 'ps_analytics_outbox.dart';
 
+const psTbaTaskKey = 'task_nun_string';
+
+// 升级前缓存的 TBA 事件会绕过埋点构造逻辑，补发时同步更新事件名和属性。
+String _upgradeEventBody(String body) {
+  if (!body.contains('"task_num"') && !body.contains('h5_show')) return body;
+  final event = jsonDecode(body);
+  if (event case {'infima': ' h5_show' || 'h5_show'}) {
+    event['infima'] = 'hweb_show';
+  }
+  if (event case {'hermetic': Map<String, dynamic> properties}) {
+    final value = properties.remove('task_num');
+    if (value != null) properties[psTbaTaskKey] ??= value.toString();
+  }
+  return jsonEncode(event);
+}
+
 void ps_session_fire() async {
   var baseBody = await PSRequestHelpers().baseBody();
   baseBody["chinook"] = {};
@@ -29,6 +45,19 @@ void ps_event_fire(String name, Map<String, dynamic> body) async {
     await request.post(baseBody, 0);
   } catch (error) {
     'Could not prepare analytics event: ${error.runtimeType}'.log();
+  }
+}
+
+Future<bool> ps_user_event_fire(String name, String value) async {
+  try {
+    final request = PSRequestHelpers();
+    final body = await request.baseBody();
+    body['infima'] = 'crewel';
+    body['hermetic'] = {name: value};
+    return await request.post(body, 4) != null;
+  } catch (error) {
+    'Could not prepare user event [$name]: ${error.runtimeType}'.log();
+    return false;
   }
 }
 
@@ -79,7 +108,8 @@ class PSRequestHelpers {
   };
 
   late final _eventOutbox = PSAnalyticsOutbox(
-    send: (url, headers, body) => _postEncoded(url, headers, body, 'event'),
+    send: (url, headers, body) =>
+        _postEncoded(url, headers, _upgradeEventBody(body), 'event'),
     shouldRetry: (body) {
       try {
         return switch (jsonDecode(body)) {
@@ -119,6 +149,8 @@ class PSRequestHelpers {
       eventName = "install";
     } else if (type == 2) {
       eventName = "session";
+    } else if (type == 4) {
+      eventName = "user_event";
     } else {
       eventName = "ad";
     }
@@ -142,10 +174,13 @@ class PSRequestHelpers {
   ) async {
     "upload event [$eventName] url $url \n $body".log();
     try {
-      final response = eventName == 'event'
+      final response = eventName == 'event' || eventName == 'user_event'
           ? await _postEventWithDeadline(url, headers, body)
           : await http.post(url, headers: headers, body: body);
-      final result = _handleResponse(response);
+      final result = _handleResponse(
+        response,
+        acceptCreated: eventName != 'user_event',
+      );
       'upload event [$eventName] success $result'.log();
       return result;
     } catch (error) {
@@ -177,8 +212,9 @@ class PSRequestHelpers {
     }
   }
 
-  String _handleResponse(http.Response response) {
-    if (response.statusCode == 200 || response.statusCode == 201) {
+  String _handleResponse(http.Response response, {bool acceptCreated = true}) {
+    if (response.statusCode == 200 ||
+        (acceptCreated && response.statusCode == 201)) {
       return response.body;
     } else {
       throw Exception('Request failed with status: ${response.statusCode}');

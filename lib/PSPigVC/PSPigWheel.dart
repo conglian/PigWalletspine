@@ -188,7 +188,7 @@ class _PSPigWheelState extends State<PSPigWheel>
             top: 168.h,
             child: ParticleButton(
               onTap: () async {
-                ps_event_fire(' h5_show', {});
+                ps_event_fire('hweb_show', {});
                 ps_event_fire(' h5_page', {});
                 Navigator.of(context).push(
                   MaterialPageRoute(

@@ -30,9 +30,11 @@ class ATRewarded{
   /*Show rewarded video ad */
   Future<String> showRewardedVideo({
     required String placementID,
+    String? showRequestId,
   }) async {
     return await AnythinkSdk.channel.invokeMethod("showRewardedVideo", {
       "placementID": placementID,
+      if (showRequestId != null) "showRequestId": showRequestId,
     });
   }
 

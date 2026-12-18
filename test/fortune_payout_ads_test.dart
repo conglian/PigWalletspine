@@ -220,16 +220,13 @@ void main() {
       ]);
       expect(chargeRequests, hasLength(2));
 
-      final recovered = Completer<PSFortuneRewardRequest>();
+      final recovered = <PSFortuneRewardRequest>[];
       canCreditB = true;
-      ads.setRewardHandler((reward) async {
-        final accepted = await credit(reward.rewardId);
-        recovered.complete(reward);
-        return accepted;
+      await ads.setRewardHandler((reward) {
+        recovered.add(reward);
+        return credit(reward.rewardId);
       });
-      final pending = await recovered.future.timeout(
-        const Duration(seconds: 5),
-      );
+      final pending = recovered.single;
       expect(pending.rewardId, 'b');
       expect(pending.taskId, 'b-updated');
       expect(credited, unorderedEquals(['a', 'b', 'c']));

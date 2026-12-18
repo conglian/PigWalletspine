@@ -31,6 +31,7 @@ class PSDailyStayTime {
   int _lastElapsed = 0;
   String? _day;
   int _total = 0;
+  int _lastReportedSeconds = -1;
 
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
@@ -47,8 +48,8 @@ class PSDailyStayTime {
       _timer?.cancel();
       _sample(_now());
       _lastWallTime = null;
+      _reportIfAdvanced(_total ~/ Duration.microsecondsPerSecond);
       _save();
-      _onUpload(_day!, _total ~/ Duration.microsecondsPerSecond);
     }
   }
 
@@ -67,9 +68,21 @@ class PSDailyStayTime {
     final day = _startOfDay(now).toIso8601String().split('T').first;
     if (day == _day) return;
     final saved = _preferences.getString(_storageKey)?.split(':');
-    _total = saved?.length == 2 && saved!.first == day
-        ? max(0, int.tryParse(saved.last) ?? 0)
-        : 0;
+    _total = 0;
+    _lastReportedSeconds = -1;
+    if (saved != null && saved.first == day && saved.length >= 2) {
+      _total = max(0, int.tryParse(saved[1]) ?? 0);
+      final seconds = _total ~/ Duration.microsecondsPerSecond;
+      // Older snapshots saved positive elapsed time at upload points.
+      if (saved.length == 2 && _total > 0) {
+        _lastReportedSeconds = seconds;
+      } else if (saved.length == 3) {
+        _lastReportedSeconds = (int.tryParse(saved[2]) ?? -1).clamp(
+          -1,
+          seconds,
+        );
+      }
+    }
     _day = day;
     _save();
     _onDayRestored(_total ~/ Duration.microsecondsPerSecond);
@@ -102,10 +115,16 @@ class PSDailyStayTime {
     _total += elapsed;
     final bucket = _total ~/ _interval;
     if (previousBucket == bucket) return;
-    _save();
     for (var i = previousBucket + 1; i <= bucket; i++) {
-      _onUpload(_day!, i * _interval ~/ Duration.microsecondsPerSecond);
+      _reportIfAdvanced(i * _interval ~/ Duration.microsecondsPerSecond);
     }
+    _save();
+  }
+
+  void _reportIfAdvanced(int seconds) {
+    if (seconds <= _lastReportedSeconds) return;
+    _lastReportedSeconds = seconds;
+    _onUpload(_day!, seconds);
   }
 
   void _schedule(DateTime now) {
@@ -122,7 +141,7 @@ class PSDailyStayTime {
   }
 
   void _save() {
-    final snapshot = '$_day:$_total';
+    final snapshot = '$_day:$_total:$_lastReportedSeconds';
     _saving = _saving
         .then((_) async {
           await _preferences.setString(_storageKey, snapshot);

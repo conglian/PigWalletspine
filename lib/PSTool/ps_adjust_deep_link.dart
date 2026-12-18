@@ -4,7 +4,7 @@ import 'package:adjust_sdk/adjust_deeplink.dart';
 import 'ps_extension_help.dart';
 
 const _adjustLinkHost = 'piggywallet152.go.link';
-const _adjustSchemes = {'piggywalletspinfunpro', 'piggywalletspinfunprodebug'};
+const _adjustScheme = 'piggywalletspinfunpro';
 const _appPackage = 'com.piggywallet.spinfun.pro';
 
 enum PSAppDeepLinkDestination { home, quiz, wheel, cash, back }
@@ -16,7 +16,7 @@ Uri? parsePSAdjustDeepLink(Object? value) {
   if (uri.scheme == 'https') {
     return uri.authority == _adjustLinkHost ? uri : null;
   }
-  return _adjustSchemes.contains(uri.scheme) ? uri : null;
+  return uri.scheme == _adjustScheme ? uri : null;
 }
 
 ({Uri link, PSAppDeepLinkDestination destination})? parsePSWebViewDeepLink(
@@ -60,7 +60,7 @@ String? _unwrapAdjustIntent(String url) {
   final schemes = fields.where((field) => field.startsWith('scheme='));
   if (schemes.length != 1) return null;
   final scheme = schemes.single.substring('scheme='.length);
-  if (!_adjustSchemes.contains(scheme)) return null;
+  if (scheme != _adjustScheme) return null;
   return '$scheme${url.substring('intent'.length, markerIndex)}';
 }
 

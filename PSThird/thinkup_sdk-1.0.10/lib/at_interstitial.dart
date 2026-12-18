@@ -40,9 +40,11 @@ class ATInterstitial {
   /*Show interstitial ad */
   Future<String> showInterstitialAd({
     required String placementID,
+    String? showRequestId,
   }) async {
     return await AnythinkSdk.channel.invokeMethod("showInterstitialAd", {
       "placementID": placementID,
+      if (showRequestId != null) "showRequestId": showRequestId,
     });
   }
 

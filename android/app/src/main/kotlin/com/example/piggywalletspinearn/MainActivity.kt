@@ -1,178 +1,53 @@
 package com.example.piggywalletspinearn
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Intent
-import io.flutter.embedding.android.FlutterActivity
 import android.os.Bundle
-import com.facebook.FacebookSdk
-import com.facebook.appevents.AppEventsLogger
-import com.facebook.appevents.AppEventsConstants
-import com.google.firebase.analytics.FirebaseAnalytics
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.EventChannel
-import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
-    private val CHANNEL = "com.example.piggywalletspinearn/facebook"
-    private val pendingDeepLinks = ArrayDeque<String>()
-    private var deepLinkChannel: EventChannel? = null
-    private var deepLinkSink: EventChannel.EventSink? = null
-    private var userPropertiesChannel: MethodChannel? = null
-
-    private companion object {
-        const val DEEP_LINK_CHANNEL = "com.piggywallet.spinfun.pro/adjust_deeplinks"
-        const val USER_PROPERTIES_CHANNEL = "com.piggywallet.spinfun.pro/user_properties"
-        const val ADJUST_LINK_HOST = "piggywallet152.go.link"
-        const val PENDING_DEEP_LINKS_KEY = "pending_adjust_deep_links"
-        const val MAX_DEEP_LINK_LENGTH = 8192
-        const val MAX_PENDING_DEEP_LINKS = 16
-    }
-
+class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        savedInstanceState?.getStringArrayList(PENDING_DEEP_LINKS_KEY)?.let {
-            pendingDeepLinks.addAll(it)
-        }
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) receiveDeepLink(intent)
 
-        MethodChannel(flutterEngine!!.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "initFacebook" -> {
-                    val appId = call.argument<String>("app_id")
-                    val clientToken = call.argument<String>("client_token")
-                    val appName = call.argument<String>("app_name")
-
-                    if (appId != null && clientToken != null && appName != null) {
-                        FacebookSdk.setApplicationId(appId)
-                        FacebookSdk.setClientToken(clientToken)
-                        FacebookSdk.setApplicationName(appName)
-                        FacebookSdk.sdkInitialize(applicationContext)
-                        AppEventsLogger.activateApp(application)
-                        result.success(true)
-                    } else {
-                        result.error("INIT_ERROR", "Missing params", null)
-                    }
-                }
-
-                "logPurchase" -> {
-                    val amount = call.argument<Double>("amount")
-                    val currency = call.argument<String>("currency")
-                    val logger = AppEventsLogger.newLogger(this)
-
-                    if (amount != null && currency != null) {
-                        logger.logPurchase(
-                            java.math.BigDecimal(amount),
-                            java.util.Currency.getInstance(currency)
-                        )
-                        // Ad Impression event
-                        val params = Bundle().apply {
-                            putString(
-                                AppEventsConstants.EVENT_PARAM_CURRENCY,
-                                currency // 建议不要写死 USD
-                            )
-                        }
-
-                        logger.logEvent(
-                            AppEventsConstants.EVENT_NAME_AD_IMPRESSION,
-                            amount, // Ad_Impression_Value
-                            params
-                        )
-                        result.success(true)
-                    } else {
-                        result.error("PURCHASE_ERROR", "Missing amount or currency", null)
-                    }
-                }
-
-                else -> result.notImplemented()
-
+        val gameComponent = ComponentName(this, GameActivity::class.java)
+        val game = GameActivity.current?.takeUnless { it.isFinishing || it.isDestroyed }
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        val restoreOnly = intent.action == Intent.ACTION_MAIN || fromHistory
+        val gameIntent = Intent(this, GameActivity::class.java).apply {
+            if (fromHistory) {
+                action = Intent.ACTION_MAIN
+            } else {
+                action = intent.action
+                setDataAndType(intent.data, intent.type)
+                intent.categories?.forEach { addCategory(it) }
+                putExtras(intent)
             }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-    }
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        userPropertiesChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            USER_PROPERTIES_CHANNEL,
-        ).apply {
-            setMethodCallHandler { call, result ->
-                if (call.method != "setUserProperties") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                val properties = call.arguments as? Map<*, *>
-                if (properties == null || properties.any { (name, value) ->
-                    name !is String || (value != null && value !is String)
-                }) {
-                    result.error("INVALID_PROPERTIES", "Expected string user properties", null)
-                    return@setMethodCallHandler
-                }
-                val analytics = FirebaseAnalytics.getInstance(applicationContext)
-                properties.forEach { (name, value) ->
-                    analytics.setUserProperty(name as String, value as String?)
-                }
-                result.success(null)
-            }
-        }
-        deepLinkChannel = EventChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            DEEP_LINK_CHANNEL,
-        ).apply {
-            setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
-                    deepLinkSink = events
-                    while (pendingDeepLinks.isNotEmpty()) {
-                        events.success(pendingDeepLinks.removeFirst())
-                    }
-                }
-
-                override fun onCancel(arguments: Any?) {
-                    deepLinkSink = null
-                }
-            })
-        }
-    }
-
-    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        userPropertiesChannel?.setMethodCallHandler(null)
-        userPropertiesChannel = null
-        deepLinkChannel?.setStreamHandler(null)
-        deepLinkChannel = null
-        deepLinkSink = null
-        super.cleanUpFlutterEngine(flutterEngine)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        receiveDeepLink(intent)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putStringArrayList(PENDING_DEEP_LINKS_KEY, ArrayList(pendingDeepLinks))
-    }
-
-    private fun receiveDeepLink(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        val uri = intent.data ?: return
-        val link = uri.toString()
-        if (
-            !uri.isHierarchical || link.length > MAX_DEEP_LINK_LENGTH ||
-            link.any { it.isWhitespace() || it.isISOControl() || it == '\\' }
-        ) return
-
-        val allowed = when (uri.scheme) {
-            "https" -> uri.encodedAuthority == ADJUST_LINK_HOST
-            BuildConfig.ADJUST_DEEP_LINK_SCHEME -> link.startsWith("${uri.scheme}://")
-            else -> false
-        }
-        if (!allowed) return
-
-        val sink = deepLinkSink
-        if (sink != null) {
-            sink.success(link)
+        val restored = game?.taskId == taskId ||
+            ((restoreOnly || game != null) && restoreGameTask(gameComponent, game?.taskId))
+        if (restored) {
+            if (!restoreOnly) game?.deliverEntryIntent(gameIntent)
         } else {
-            if (pendingDeepLinks.size == MAX_PENDING_DEEP_LINKS) pendingDeepLinks.removeFirst()
-            pendingDeepLinks.addLast(link)
+            startActivity(gameIntent)
         }
+        finish()
+    }
+
+    private fun restoreGameTask(component: ComponentName, activeTaskId: Int?): Boolean {
+        for (candidate in getSystemService(ActivityManager::class.java).appTasks) {
+            try {
+                val task = candidate.taskInfo ?: continue
+                if (task.persistentId != activeTaskId && task.baseIntent.component != component) continue
+                // Bring back the existing stack with its current top Activity.
+                candidate.moveToFront()
+                return true
+            } catch (_: IllegalArgumentException) {
+                // The task can disappear between enumeration and restoration.
+            }
+        }
+        return false
     }
 }

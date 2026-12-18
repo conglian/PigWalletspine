@@ -14,8 +14,7 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "28.1.13356709"
 
-    val releaseAdjustDeepLinkScheme = "piggywalletspinfunpro"
-    val debugAdjustDeepLinkScheme = "piggywalletspinfunprodebug"
+    val adjustDeepLinkScheme = "piggywalletspinfunpro"
 
     buildFeatures {
         buildConfig = true
@@ -31,7 +30,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
 //        applicationId = "com.crazerush.scratest"
-        applicationId = "com.piggywallet.spinfun.pro2"
+        applicationId = "com.piggywallet.spinfun.pro"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         targetSdk = flutter.targetSdkVersion
@@ -39,13 +38,13 @@ android {
         versionName = flutter.versionName
         minSdkVersion(27)
         targetSdkVersion(36)
-        manifestPlaceholders["adjustDeepLinkScheme"] = releaseAdjustDeepLinkScheme
-        buildConfigField("String", "ADJUST_DEEP_LINK_SCHEME", "\"$releaseAdjustDeepLinkScheme\"")
+        manifestPlaceholders["adjustDeepLinkScheme"] = adjustDeepLinkScheme
+        buildConfigField("String", "ADJUST_DEEP_LINK_SCHEME", "\"$adjustDeepLinkScheme\"")
     }
 
     signingConfigs {
         create("release") {
-            storeFile = file("/Users/testbird-lc/Documents/PigWalletspine-1.0.5GP/pigwalletssigns.jks")
+            storeFile = rootProject.file("pigwalletssigns.jks")
             storePassword = "123456"
             keyAlias = "pigwalletssigns"
             keyPassword = "123456"
@@ -53,11 +52,6 @@ android {
     }
 
     buildTypes {
-        getByName("debug") {
-            manifestPlaceholders["adjustDeepLinkScheme"] = debugAdjustDeepLinkScheme
-            buildConfigField("String", "ADJUST_DEEP_LINK_SCHEME", "\"$debugAdjustDeepLinkScheme\"")
-        }
-
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true

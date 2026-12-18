@@ -28,14 +28,16 @@ void main() {
       await PSUserProperties.set({});
       await PSUserProperties.set({
         'topon_SegmentId': '0',
-        'topon_ABTestId': null,
+        'topon_ABTestId_int': '48',
+        'topon_ABTestId_rv': null,
       });
 
       expect(calls, hasLength(1));
       expect(calls.single.method, 'setUserProperties');
       expect(calls.single.arguments, {
         'topon_SegmentId': '0',
-        'topon_ABTestId': null,
+        'topon_ABTestId_int': '48',
+        'topon_ABTestId_rv': null,
       });
     },
   );

@@ -8,6 +8,7 @@ import 'package:cloudx_flutter/cloudx.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:piggywalletspinearn/PSDialog/PSDialog.dart';
 import 'package:piggywalletspinearn/PSTool/PSLocale.dart';
 import 'package:piggywalletspinearn/PSTool/ps_LocalProvider.dart';
@@ -26,25 +27,27 @@ import 'PSTBAEventTool.dart';
 import 'ps_user_properties.dart';
 
 Map<String, dynamic> ps_defaultAdConfig = {
+  "group_name": "",
+  "group_id": [],
   "jcyduijc": 100,
   "ewmgvdvf": 100,
-  "nskdh_switch": false,
+  "nskdh_switch": true,
   "nskdh_int": [
     {
-      "twbvgilf": "RkSzTiOwTNdhj1D0j6DEt",
-      "gjqlbdeg": "cloudx",
+      "twbvgilf": "n1hb96qs9lv47j",
+      "gjqlbdeg": "topon",
       "ntuoinuo": "interstitial",
-      "mtnbnrsg": 3000,
-    },
+      "mtnbnrsg": 3000
+    }
   ],
   "nskdh_rv": [
     {
-      "twbvgilf": "A3Gn8KPt7kvgFcdhFujFE",
-      "gjqlbdeg": "cloudx",
+      "twbvgilf": "n1hb96qs9lusc4",
+      "gjqlbdeg": "topon",
       "ntuoinuo": "reward",
-      "mtnbnrsg": 3000,
-    },
-  ],
+      "mtnbnrsg": 3000
+    }
+  ]
 };
 
 class PSPigAdModel {
@@ -77,13 +80,62 @@ class PSPigAdModel {
 }
 
 class _AdShowRequest {
-  _AdShowRequest(this.context, this.placeId, this.onClosed);
+  _AdShowRequest(this.id, this.context, this.placeId, this.onClosed);
 
+  final String id;
   final BuildContext context;
   final String placeId;
   final Function(bool) onClosed;
   PSPigAdModel? ad;
   DateTime? displayedAt;
+  Duration? watchdogRemaining;
+  Duration? watchdogStarted;
+}
+
+class _AdShowFailure {
+  const _AdShowFailure(this.reason, {this.code, this.platformCode});
+
+  factory _AdShowFailure.fromNative(String reason, Map details) {
+    return _AdShowFailure(
+      reason.isEmpty ? 'ad_display_failed' : reason,
+      code:
+          details['errorCode']?.toString() ??
+          _errorCode.firstMatch(reason)?.group(1)?.trim(),
+      platformCode:
+          details['platformCode']?.toString() ??
+          _platformErrorCode.firstMatch(reason)?.group(1)?.trim(),
+    );
+  }
+
+  static final _errorCode = RegExp(
+    r'\bcode:\s*\[([^\]]+)\]',
+    caseSensitive: false,
+  );
+  static final _platformErrorCode = RegExp(
+    r'\bplatformCode:\s*\[([^\]]+)\]',
+    caseSensitive: false,
+  );
+  static final _overlapMessage = RegExp(
+    r'\b52201\b|already[_ ]showing|already being shown',
+    caseSensitive: false,
+  );
+
+  final String reason;
+  final String? code;
+  final String? platformCode;
+
+  bool isOverlap({required bool cloudX}) {
+    final platform = platformCode?.trim().toUpperCase();
+    if (platform == 'TIMEOUT') return false;
+    if (platform == 'ALREADY_SHOWING' ||
+        platform == 'AD_ALREADY_SHOWING' ||
+        platform == '52201' ||
+        code == '52201' ||
+        (cloudX && code == '${CloudXErrorCode.adAlreadyShowing}')) {
+      return true;
+    }
+    return _overlapMessage.hasMatch(reason);
+  }
 }
 
 class _AdLoadAttempt {
@@ -103,24 +155,33 @@ class PSPigAds with WidgetsBindingObserver {
     return _instance;
   }
 
-  PSPigAds._internal({ATListener? toponListener})
-    : _toponListener = toponListener;
+  PSPigAds._internal({
+    ATListener? toponListener,
+    Duration Function()? monotonicNow,
+  }) : _toponListener = toponListener,
+       _monotonicNow = monotonicNow;
 
   @visibleForTesting
-  PSPigAds.forTest() : this._internal(toponListener: ATListener());
+  PSPigAds.forTest({Duration Function()? monotonicNow})
+    : this._internal(toponListener: ATListener(), monotonicNow: monotonicNow);
 
   @visibleForTesting
   Future<void> disposeForTest() async {
     WidgetsBinding.instance.removeObserver(this);
     _showWatchdog?.cancel();
+    _watchdogClock.stop();
     _activeShow = null;
     for (final timer in _loadRetryTimers.values) {
       timer.cancel();
     }
     _loadRetryTimers.clear();
     _loadAttempts.clear();
-    CloudX.setInterstitialListener(null);
-    CloudX.setRewardedListener(null);
+    if (_usesAndroidBridge) {
+      _cloudXBridge.setMethodCallHandler(null);
+    } else {
+      CloudX.setInterstitialListener(null);
+      CloudX.setRewardedListener(null);
+    }
     await _toponIntEvents?.cancel();
     await _toponRvEvents?.cancel();
   }
@@ -141,19 +202,29 @@ class PSPigAds with WidgetsBindingObserver {
   static const _closeTimeout = Duration(minutes: 2);
   static const _closeGrace = Duration(milliseconds: 350);
   static const _overlapGrace = Duration(seconds: 1);
+  static const _cloudXBridge = MethodChannel(
+    'com.piggywallet.spinfun.pro/cloudx',
+  );
+  static final _requestIdPrefix = DateTime.now().microsecondsSinceEpoch;
+  static int _nextRequestId = 0;
+  final Duration Function()? _monotonicNow;
+  final _watchdogClock = Stopwatch()..start();
+
+  bool get _usesAndroidBridge =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  Duration get _watchdogNow => _monotonicNow?.call() ?? _watchdogClock.elapsed;
 
   _AdShowRequest? _activeShow;
   Timer? _showWatchdog;
   bool _inBackground = false;
-  DateTime? _nextNativeShowAt;
-  final _timedOutUnits = <(String, String, String)>{};
+  Duration _nextNativeShowAt = Duration.zero;
+  final _untrackedTimedOutUnits = <(String, String, String)>{};
   String? get quizAdPlaceID => _activeShow?.placeId;
   bool get is_showAd => someAdIsShowing();
   bool get canAutoShowOnResume =>
       !_inBackground && !is_showAd && _nativeShowDelay <= Duration.zero;
 
-  Duration get _nativeShowDelay =>
-      _nextNativeShowAt?.difference(DateTime.now()) ?? Duration.zero;
+  Duration get _nativeShowDelay => _nextNativeShowAt - _watchdogNow;
 
   // 保存上次播放广告时间
   DateTime? _savedTime = DateTime.now();
@@ -171,7 +242,6 @@ class PSPigAds with WidgetsBindingObserver {
   final _loadAttempts = <String, _AdLoadAttempt>{};
   final _loadFailures = <String, int>{};
   final _loadRetryTimers = <String, Timer>{};
-  // 测试打开，上线关闭
   final bool skipAd = false;
   final _cloudXTagsByUnit = <(String, String), List<String>>{};
 
@@ -190,7 +260,7 @@ class PSPigAds with WidgetsBindingObserver {
       if (!hasConfiguredAds) {
         return;
       }
-      _applyCloudXTags(_PSPigAdModel!.groupIds);
+      if (!_usesAndroidBridge) _applyCloudXTags(_PSPigAdModel!.groupIds);
       _requestAd();
     } catch (error) {
       "$runtimeType init ad error $error".log();
@@ -267,7 +337,12 @@ class PSPigAds with WidgetsBindingObserver {
       return;
     }
 
-    final request = _AdShowRequest(context, placeID, adDidClosed);
+    final request = _AdShowRequest(
+      '$_requestIdPrefix-${++_nextRequestId}',
+      context,
+      placeID,
+      adDidClosed,
+    );
     _activeShow = request;
     if (PSLocalProvider.instance.ps_ad_show_index >
             PSFKManger().fkModel.behavior.ad_daily_show &&
@@ -308,7 +383,10 @@ class PSPigAds with WidgetsBindingObserver {
 
     final type = placeID.contains("rv") ? "reward" : "interstitial";
     final compare = _PSPigAdModel?.nskdh_switch ?? false;
-    ps_event_fire('nskdh_ad_chance', {"ad_pos_id": placeID});
+    ps_event_fire('nskdh_ad_chance', {
+      'ad_pos_id': placeID,
+      'ad_show_request_id': request.id,
+    });
     final cooldown = _nativeShowDelay;
     if (cooldown > Duration.zero) await Future<void>.delayed(cooldown);
 
@@ -343,7 +421,7 @@ class PSPigAds with WidgetsBindingObserver {
       }
       request.ad = ad;
       ad.status = 2;
-      _armShowWatchdog(request);
+      _resetShowWatchdog(request, _displayTimeout);
       "$runtimeType show ad [$placeID], type=${ad.type}, id=${ad.ad_identifer}"
           .log();
       unawaited(_dispatchShow(request, ad));
@@ -386,6 +464,11 @@ class PSPigAds with WidgetsBindingObserver {
     final id = ad.ad_identifer;
     final rewarded = ad.type == "reward";
     if (ad.source == "cloudx") {
+      if (_usesAndroidBridge) {
+        return _cloudXBridge
+            .invokeMethod<bool>('isReady', _cloudXPlacement(ad))
+            .then((ready) => ready == true);
+      }
       return rewarded
           ? CloudX.isRewardedReady(adUnitId: id)
           : CloudX.isInterstitialReady(adUnitId: id);
@@ -398,48 +481,94 @@ class PSPigAds with WidgetsBindingObserver {
   Future<void> _dispatchShow(_AdShowRequest request, PSPigAdModel ad) async {
     final id = ad.ad_identifer;
     final rewarded = ad.type == "reward";
+    final showRequestId = _usesAndroidBridge ? request.id : null;
     try {
       if (ad.source == "cloudx") {
-        if (rewarded) {
+        if (_usesAndroidBridge) {
+          await _cloudXBridge.invokeMethod<void>('show', {
+            ..._cloudXPlacement(ad),
+            'requestId': request.id,
+          });
+        } else if (rewarded) {
           CloudX.showRewarded(adUnitId: id);
         } else {
           CloudX.showInterstitial(adUnitId: id);
         }
       } else if (rewarded) {
-        await ATRewardedManager.showRewardedVideo(placementID: id);
+        await ATRewardedManager.showRewardedVideo(
+          placementID: id,
+          showRequestId: showRequestId,
+        );
       } else {
-        await ATInterstitialManager.showInterstitialAd(placementID: id);
+        await ATInterstitialManager.showInterstitialAd(
+          placementID: id,
+          showRequestId: showRequestId,
+        );
       }
     } catch (error) {
       "$runtimeType SDK show dispatch failed: $error".log();
-      _finishShow(request, failure: 'ad_show_dispatch_error');
+      final details = error is PlatformException ? error.details : null;
+      _finishShow(
+        request,
+        failure: _AdShowFailure.fromNative(
+          error is PlatformException
+              ? error.message ?? 'ad_show_dispatch_error'
+              : 'ad_show_dispatch_error',
+          details is Map ? details : const {},
+        ),
+      );
     }
   }
+
+  Map<String, Object> _cloudXPlacement(PSPigAdModel ad) => {
+    'adUnitId': ad.ad_identifer,
+    'rewarded': ad.type == 'reward',
+  };
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      if (!_inBackground) return;
-      _inBackground = false;
-      final request = _activeShow;
-      if (request != null && request.ad != null) _armShowWatchdog(request);
-    } else {
-      _inBackground = true;
+    final background = state != AppLifecycleState.resumed;
+    if (_inBackground == background) return;
+    _inBackground = background;
+    final request = _activeShow;
+    if (request == null) return;
+    if (background) {
+      final started = request.watchdogStarted;
+      if (started != null) {
+        request.watchdogRemaining =
+            request.watchdogRemaining! - (_watchdogNow - started);
+        request.watchdogStarted = null;
+      }
       _showWatchdog?.cancel();
+      _showWatchdog = null;
+    } else {
+      _resumeShowWatchdog(request);
     }
   }
 
-  void _armShowWatchdog(_AdShowRequest request) {
+  void _resetShowWatchdog(_AdShowRequest request, Duration duration) {
     _showWatchdog?.cancel();
-    if (_inBackground) return;
-    final ad = request.ad!;
-    final hasDisplayed = request.displayedAt != null;
-    _showWatchdog = Timer(hasDisplayed ? _closeTimeout : _displayTimeout, () {
+    _showWatchdog = null;
+    request.watchdogRemaining = duration;
+    request.watchdogStarted = null;
+    _resumeShowWatchdog(request);
+  }
+
+  void _resumeShowWatchdog(_AdShowRequest request) {
+    final remaining = request.watchdogRemaining;
+    if (_inBackground || remaining == null || _showWatchdog != null) return;
+    request.watchdogStarted = _watchdogNow;
+    _showWatchdog = Timer(remaining, () {
       if (!identical(_activeShow, request)) return;
-      _timedOutUnits.add((ad.ad_identifer, ad.source, ad.type));
+      if (!_usesAndroidBridge) {
+        final ad = request.ad!;
+        _untrackedTimedOutUnits.add((ad.ad_identifer, ad.source, ad.type));
+      }
       _finishShow(
         request,
-        failure: hasDisplayed ? 'ad_close_timeout' : 'ad_display_timeout',
+        failure: request.displayedAt == null
+            ? const _AdShowFailure('ad_display_timeout')
+            : const _AdShowFailure('ad_close_timeout'),
       );
     });
   }
@@ -457,12 +586,17 @@ class PSPigAds with WidgetsBindingObserver {
     String reason, {
     String stage = 'display',
     PSPigAdModel? candidate,
+    String? errorCode,
+    String? platformCode,
   }) {
     final ad = request.ad ?? candidate;
     ps_event_fire("nskdh_ad_impression_fail", {
       "ad_pos_id": request.placeId,
       "reason": reason,
+      'ad_show_request_id': request.id,
       'ad_failure_stage': stage,
+      if (errorCode != null) 'ad_error_code': errorCode,
+      if (platformCode != null) 'ad_platform_error_code': platformCode,
       if (ad != null) ...{
         'ad_code_id': ad.ad_identifer,
         'ad_format': ad.getTypeToServer(),
@@ -471,18 +605,19 @@ class PSPigAds with WidgetsBindingObserver {
     });
   }
 
-  void _finishShow(_AdShowRequest request, {String? failure}) {
+  void _finishShow(_AdShowRequest request, {_AdShowFailure? failure}) {
     if (!_releaseShow(request)) return;
     final ad = request.ad!;
     if (failure == null) {
       final closedAt = DateTime.now();
-      _nextNativeShowAt = closedAt.add(_closeGrace);
+      _nextNativeShowAt = _watchdogNow + _closeGrace;
       _savedTime = closedAt;
       ps_event_fire("nskdh_ad_imp_close", {
         "ad_pos_id": request.placeId,
         "msg": "impsus",
         "ad_format": ad.getTypeToServer(),
         "ad_code_id": ad.ad_identifer,
+        'ad_show_request_id': request.id,
       });
       if (ad.type == "reward") {
         unawaited(
@@ -490,23 +625,31 @@ class PSPigAds with WidgetsBindingObserver {
         );
       }
     } else {
-      final overlap = _isNativeOverlap(failure);
-      if (overlap) _nextNativeShowAt = DateTime.now().add(_overlapGrace);
+      final overlap = failure.isOverlap(cloudX: ad.source == 'cloudx');
+      if (overlap) _nextNativeShowAt = _watchdogNow + _overlapGrace;
       _reportShowFailure(
         request,
-        failure,
+        failure.reason,
         stage: overlap ? 'sdk_overlap' : 'display',
+        errorCode: failure.code,
+        platformCode: failure.platformCode,
       );
+    }
+    if (_usesAndroidBridge && ad.source == 'cloudx') {
+      unawaited(_releaseCloudXShow(request.id));
     }
     _reloadAd(ad);
     if (request.context.mounted) request.onClosed(failure == null);
   }
 
-  bool _isNativeOverlap(String reason) {
-    final message = reason.toLowerCase();
-    return message.contains('already_showing') ||
-        message.contains('52201') ||
-        message.contains('already being shown');
+  Future<void> _releaseCloudXShow(String requestId) async {
+    try {
+      await _cloudXBridge.invokeMethod<void>('release', {
+        'requestId': requestId,
+      });
+    } catch (error) {
+      '$runtimeType CloudX show release failed: $error'.log();
+    }
   }
 
   void _reloadAd(PSPigAdModel ad) {
@@ -521,10 +664,17 @@ class PSPigAds with WidgetsBindingObserver {
     _requestAd(defaultIndex: [index]);
   }
 
-  _AdShowRequest? _matchingShow(String adId, String source, String type) {
+  _AdShowRequest? _matchingShow(
+    String adId,
+    String source,
+    String type,
+    Object? requestId,
+  ) {
     final request = _activeShow;
     final ad = request?.ad;
-    if (ad == null ||
+    if (request == null ||
+        ad == null ||
+        (_usesAndroidBridge && request.id != requestId) ||
         ad.ad_identifer != adId ||
         ad.source != source ||
         ad.type != type) {
@@ -533,11 +683,16 @@ class PSPigAds with WidgetsBindingObserver {
     return request;
   }
 
-  _AdShowRequest? _acceptDisplay(String adId, String source, String type) {
-    final request = _matchingShow(adId, source, type);
+  _AdShowRequest? _acceptDisplay(
+    String adId,
+    String source,
+    String type,
+    Object? requestId,
+  ) {
+    final request = _matchingShow(adId, source, type, requestId);
     if (request == null || request.displayedAt != null) return null;
     request.displayedAt = DateTime.now();
-    _armShowWatchdog(request);
+    _resetShowWatchdog(request, _closeTimeout);
     return request;
   }
 
@@ -564,24 +719,22 @@ class PSPigAds with WidgetsBindingObserver {
     PSFacebookAnalytics.logPurchase(ecpms, "USD");
   }
 
-  void adImpressionClondx(CloudXAd cloudxAd) async {
+  void _cloudXImpression(CloudXAd cloudxAd, _AdShowRequest request) async {
     double ecpms = cloudxAd.revenue;
-    String adunit_format = cloudxAd.adFormat.value;
-    print('adunit_format=$adunit_format');
     ps_ad_fire({
       "strange": ecpms * 1000000,
       "shiv": cloudxAd.networkName.toLowerCase(),
       "pothole": 'cloudx_sdk',
       "pharmacy": cloudxAd.adUnitId,
-      "lenin": quizAdPlaceID,
-      "buckskin": adunit_format.contains('rewarded') ? 'rv' : 'int',
+      "lenin": request.placeId,
+      "buckskin": request.ad!.getTypeToServer(),
     });
     adRevenues(ecpms);
     // to sdk
     AdjustAdRevenue adjustAdRevenue = AdjustAdRevenue('publisher_sdk');
     adjustAdRevenue.adRevenueNetwork = cloudxAd.networkName;
     adjustAdRevenue.setRevenue(ecpms, "USD");
-    adjustAdRevenue.adRevenuePlacement = quizAdPlaceID;
+    adjustAdRevenue.adRevenuePlacement = request.placeId;
     adjustAdRevenue.adRevenueUnit = cloudxAd.adUnitId;
     Adjust.trackAdRevenue(adjustAdRevenue);
     PSFacebookAnalytics.logPurchase(ecpms, "USD");
@@ -652,7 +805,7 @@ extension AdServiceExtension on PSPigAds {
       if (ad.status != 0 ||
           adID.isEmpty ||
           (ad.type != 'interstitial' && ad.type != 'reward') ||
-          _matchingShow(adID, ad.source, ad.type) != null ||
+          _matchingShow(adID, ad.source, ad.type, _activeShow?.id) != null ||
           _loadAttempts.containsKey(adID) ||
           _loadRetryTimers.containsKey(adID)) {
         continue;
@@ -677,7 +830,12 @@ extension AdServiceExtension on PSPigAds {
     final rewarded = ad.type == 'reward';
     try {
       if (ad.source == 'cloudx') {
-        if (rewarded) {
+        if (_usesAndroidBridge) {
+          await PSPigAds._cloudXBridge.invokeMethod<void>('load', {
+            ..._cloudXPlacement(ad),
+            'tags': _PSPigAdModel?.groupIds ?? const <String>[],
+          });
+        } else if (rewarded) {
           CloudX.loadRewarded(adUnitId: adID);
         } else {
           CloudX.loadInterstitial(adUnitId: adID);
@@ -728,8 +886,12 @@ extension AdServiceExtension on PSPigAds {
   void _createListener() {
     _toponIntEvents = _toponIntListener();
     _toponRvEvents = _toponRvListener();
-    _cloudxIntListener();
-    _cloudxRvListener();
+    if (_usesAndroidBridge) {
+      PSPigAds._cloudXBridge.setMethodCallHandler(_onAndroidCloudXEvent);
+    } else {
+      _cloudxIntListener();
+      _cloudxRvListener();
+    }
     final binding = WidgetsBinding.instance;
     final lifecycle = binding.lifecycleState;
     _inBackground =
@@ -776,7 +938,8 @@ extension AdServiceExtension on PSPigAds {
             value.placementID,
             'topon',
             'interstitial',
-            value.requestMessage,
+            _AdShowFailure.fromNative(value.requestMessage, value.extraMap),
+            requestId: value.extraMap['showRequestId'],
           );
           break;
         // interstitial show succeed
@@ -785,14 +948,27 @@ extension AdServiceExtension on PSPigAds {
           break;
         // interstitial clicked
         case InterstitialStatus.interstitialAdDidClick:
-          adClicked();
+          if (_matchingShow(
+                value.placementID,
+                'topon',
+                'interstitial',
+                value.extraMap['showRequestId'],
+              ) !=
+              null) {
+            adClicked();
+          }
           break;
         // Deeplink
         case InterstitialStatus.interstitialAdDidDeepLink:
           break;
         // interstitial closed
         case InterstitialStatus.interstitialAdDidClose:
-          _adDidHidden(value.placementID, 'topon', 'interstitial');
+          _adDidHidden(
+            value.placementID,
+            'topon',
+            'interstitial',
+            requestId: value.extraMap['showRequestId'],
+          );
           break;
 
         case InterstitialStatus.interstitialUnknown:
@@ -851,7 +1027,8 @@ extension AdServiceExtension on PSPigAds {
             value.placementID,
             'topon',
             'reward',
-            value.requestMessage,
+            _AdShowFailure.fromNative(value.requestMessage, value.extraMap),
+            requestId: value.extraMap['showRequestId'],
           );
           break;
         // The rewarded is successful, it is recommended to issue the reward in this callback
@@ -859,13 +1036,26 @@ extension AdServiceExtension on PSPigAds {
           break;
         // ad video clicked
         case RewardedStatus.rewardedVideoDidClick:
-          adClicked();
+          if (_matchingShow(
+                value.placementID,
+                'topon',
+                'reward',
+                value.extraMap['showRequestId'],
+              ) !=
+              null) {
+            adClicked();
+          }
           break;
         //Deeplink
         case RewardedStatus.rewardedVideoDidDeepLink:
           break;
         case RewardedStatus.rewardedVideoDidClose:
-          _adDidHidden(value.placementID, 'topon', 'reward');
+          _adDidHidden(
+            value.placementID,
+            'topon',
+            'reward',
+            requestId: value.extraMap['showRequestId'],
+          );
           break;
         case RewardedStatus.rewardedVideoDidAgainStartPlaying:
           break;
@@ -900,6 +1090,37 @@ extension AdServiceExtension on PSPigAds {
     });
   }
 
+  Future<void> _onAndroidCloudXEvent(MethodCall call) async {
+    final data = call.arguments;
+    if (data is! Map || data['adUnitId'] is! String) return;
+    final adId = data['adUnitId'] as String;
+    final type = data['rewarded'] == true ? 'reward' : 'interstitial';
+    final requestId = data['requestId'];
+    switch (call.method) {
+      case 'loaded':
+        await _adDidFinishLoad(adId, 'cloudx', type, revenue: data['revenue']);
+      case 'loadFailed':
+        _adDidLoadFailed(
+          adId,
+          data['error'] as String? ?? 'cloudx_load_failed',
+          'cloudx',
+          type,
+        );
+      case 'displayed':
+        _cloudxDisplayed(CloudXAd.fromMap(data), type, requestId: requestId);
+      case 'closed':
+        _adDidHidden(adId, 'cloudx', type, requestId: requestId);
+      case 'displayFailed':
+        _adDidDisplayedError(
+          adId,
+          'cloudx',
+          type,
+          _AdShowFailure.fromNative(data['error'] as String? ?? '', data),
+          requestId: requestId,
+        );
+    }
+  }
+
   void _cloudxIntListener() {
     CloudX.setInterstitialListener(
       CloudXInterstitialListener(
@@ -922,7 +1143,11 @@ extension AdServiceExtension on PSPigAds {
             ad.adUnitId,
             'cloudx',
             'interstitial',
-            error.message,
+            _AdShowFailure(
+              error.message,
+              code: error.code.toString(),
+              platformCode: error.codeName,
+            ),
           );
         },
         onAdHidden: (ad) {
@@ -952,7 +1177,16 @@ extension AdServiceExtension on PSPigAds {
           _cloudxDisplayed(ad, 'reward');
         },
         onAdDisplayFailed: (ad, error) {
-          _adDidDisplayedError(ad.adUnitId, 'cloudx', 'reward', error.message);
+          _adDidDisplayedError(
+            ad.adUnitId,
+            'cloudx',
+            'reward',
+            _AdShowFailure(
+              error.message,
+              code: error.code.toString(),
+              platformCode: error.codeName,
+            ),
+          );
         },
         onAdHidden: (ad) {
           _adDidHidden(ad.adUnitId, 'cloudx', 'reward');
@@ -1050,28 +1284,42 @@ extension AdServiceExtension on PSPigAds {
   }
 
   void _toponDisplayed(String adId, String type, Map extraMap) {
-    final request = _acceptDisplay(adId, 'topon', type);
+    final request = _acceptDisplay(
+      adId,
+      'topon',
+      type,
+      extraMap['showRequestId'],
+    );
     if (request == null) return;
     final segmentId = extraMap['segment_id'];
     final abTestId = extraMap['abtest_id'];
-    unawaited(
-      PSUserProperties.set({
-        if (segmentId is int) 'topon_SegmentId': segmentId.toString(),
-        if (abTestId is int)
-          'topon_ABTestId': abTestId.toString()
-        else if (abTestId is String)
-          'topon_ABTestId': abTestId.isEmpty ? null : abTestId,
-      }),
-    );
+    // 比价时激励入口可能展示插屏，以实际展示回调的类型区分实验组。
+    final abTestKey = type == 'reward'
+        ? 'topon_ABTestId_rv'
+        : 'topon_ABTestId_int';
+    final properties = <String, String?>{
+      if (segmentId is int) 'topon_SegmentId': segmentId.toString(),
+      if (abTestId is int)
+        abTestKey: abTestId.toString()
+      else if (abTestId is String)
+        abTestKey: abTestId.trim().isEmpty ? null : abTestId,
+    };
+    unawaited(PSUserProperties.set(properties));
+    for (final entry in properties.entries) {
+      final value = entry.value;
+      if (value != null && value.trim().isNotEmpty) {
+        unawaited(ps_user_event_fire(entry.key, value));
+      }
+    }
     adImpression(extraMap);
     _adDidDisplayed(request);
     if (type == 'reward') setTxProgress();
   }
 
-  void _cloudxDisplayed(CloudXAd ad, String type) {
-    final request = _acceptDisplay(ad.adUnitId, 'cloudx', type);
+  void _cloudxDisplayed(CloudXAd ad, String type, {Object? requestId}) {
+    final request = _acceptDisplay(ad.adUnitId, 'cloudx', type, requestId);
     if (request == null) return;
-    adImpressionClondx(ad);
+    _cloudXImpression(ad, request);
     _adDidDisplayed(request);
     if (type == 'reward') setTxProgress();
   }
@@ -1198,15 +1446,22 @@ extension AdServiceExtension on PSPigAds {
     ;
   }
 
-  void _adDidHidden(String adId, String source, String type) {
-    final request = _matchingShow(adId, source, type);
-    final hadTimeout = _timedOutUnits.remove((adId, source, type));
+  void _adDidHidden(
+    String adId,
+    String source,
+    String type, {
+    Object? requestId,
+  }) {
+    final request = _matchingShow(adId, source, type, requestId);
+    final hadTimeout = _untrackedTimedOutUnits.remove((adId, source, type));
     if (request == null) return;
     // A late close can reach the same unit before a retried ad starts.
     if (hadTimeout && request.displayedAt == null) return;
     _finishShow(
       request,
-      failure: request.displayedAt == null ? 'ad_closed_before_display' : null,
+      failure: request.displayedAt == null
+          ? const _AdShowFailure('ad_closed_before_display')
+          : null,
     );
   }
 
@@ -1232,14 +1487,12 @@ extension AdServiceExtension on PSPigAds {
     String adId,
     String source,
     String type,
-    String reason,
-  ) {
-    final request = _matchingShow(adId, source, type);
+    _AdShowFailure failure, {
+    Object? requestId,
+  }) {
+    final request = _matchingShow(adId, source, type, requestId);
     if (request == null) return;
-    _finishShow(
-      request,
-      failure: reason.isEmpty ? 'ad_display_failed' : reason,
-    );
+    _finishShow(request, failure: failure);
   }
 
   bool findTag(List<PSAdModellist> data, String adID) {

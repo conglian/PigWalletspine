@@ -23,9 +23,8 @@ import 'package:piggywalletspinearn/PSTool/ps_img.dart';
 import 'package:piggywalletspinearn/PSTool/ps_text.dart';
 import 'package:piggywalletspinearn/main.dart' show trigger;
 import 'package:shared_preferences/shared_preferences.dart';
-// ignore: depend_on_referenced_packages
-import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
+import 'fixtures/fortune_browser.dart';
 import 'widget_test.dart' show host;
 
 const _bannerPng =
@@ -485,14 +484,11 @@ Future<void> _testPayoutTaskReward(WidgetTester tester) async {
   _mockFortuneRewardPlugins(stage);
 
   final offer = _payoutOffer();
-  final ads = _PayoutDialogAds(offer)..shown.value = const [];
+  final ads = _PayoutDialogAds(offer)
+    ..openLandingExternally = true
+    ..shown.value = const [];
   addTearDown(ads.shown.dispose);
-  final previousWebView = WebViewPlatform.instance;
-  final webView = _TestWebViewPlatform();
-  WebViewPlatform.instance = webView;
-  if (previousWebView != null) {
-    addTearDown(() => WebViewPlatform.instance = previousWebView);
-  }
+  final browser = FortuneBrowser();
   final previousTab = PigTabController.currentIndex.value;
   PigTabController.switchTo(0);
   addTearDown(() => PigTabController.switchTo(previousTab));
@@ -555,7 +551,8 @@ Future<void> _testPayoutTaskReward(WidgetTester tester) async {
   await tester.tap(go);
   await tester.pumpAndSettle();
   expect(ads.clicks, [offer]);
-  expect(webView.loadedPages, [offer.landingPage]);
+  expect(browser.launched, [offer.landingPage]);
+  leaveForBrowser(tester);
   expect(ads.statusQueries, isEmpty);
   expect(events, [
     ('fa_chance', null, null),
@@ -564,7 +561,7 @@ Future<void> _testPayoutTaskReward(WidgetTester tester) async {
   ]);
 
   ads.serverProgress = 2;
-  await tester.tap(find.byIcon(Icons.arrow_back));
+  returnFromBrowser(tester);
   await tester.pumpAndSettle();
   expect(ads.statusQueries, [offer.taskId]);
   expect(find.text('${offer.title}(2/${offer.target})'), findsOneWidget);
@@ -576,7 +573,8 @@ Future<void> _testPayoutTaskReward(WidgetTester tester) async {
   await tester.pumpAndSettle();
   expect(ads.statusQueries, [offer.taskId]);
   ads.completeTask = true;
-  await tester.tap(find.byIcon(Icons.arrow_back));
+  leaveForBrowser(tester);
+  returnFromBrowser(tester);
   await tester.pumpAndSettle();
   expect(ads.statusQueries, [offer.taskId, offer.taskId]);
   expect(ads.impressionStatusBatches, isEmpty);
@@ -737,14 +735,9 @@ Future<void> _testPositionFiveClick(
   await provider.init();
   await trigger.init();
   _mockFortuneRewardPlugins(stage);
-  final ads = _DialogAds();
+  final ads = _DialogAds()..openLandingExternally = true;
   addTearDown(ads.shown.dispose);
-  final webView = _TestWebViewPlatform();
-  final previousWebView = WebViewPlatform.instance;
-  WebViewPlatform.instance = webView;
-  if (previousWebView != null) {
-    addTearDown(() => WebViewPlatform.instance = previousWebView);
-  }
+  final browser = FortuneBrowser();
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   await tester.pumpWidget(
     host(
@@ -801,16 +794,16 @@ Future<void> _testPositionFiveClick(
   ];
   expect(events, openingEvents);
   if (!converted) {
-    expect(webView.loadedPages, isEmpty);
+    expect(browser.launched, isEmpty);
     expect(find.text('5s'), findsOneWidget);
     expect(find.byType(CloseButton), findsNothing);
     if (dismissOffer) {
       await tester.pump(const Duration(seconds: 5));
-      expect(webView.loadedPages, isEmpty);
+      expect(browser.launched, isEmpty);
       await tester.tap(find.byType(CloseButton));
       await tester.pumpAndSettle();
       expect(find.text('5s'), findsNothing);
-      expect(webView.loadedPages, isEmpty);
+      expect(browser.launched, isEmpty);
       expect(ads.statusQueries, isEmpty);
       expect(ads.canceled, hasLength(1));
       expect(ads.opened, isEmpty);
@@ -840,13 +833,15 @@ Future<void> _testPositionFiveClick(
     await tester.tap(artwork);
     await tester.pumpAndSettle();
   }
-  expect(webView.loadedPages, [landing]);
+  expect(browser.launched, [landing]);
+  leaveForBrowser(tester);
+  await tester.pump();
   expect(ads.opened, hasLength(1));
   expect(ads.statusQueries, isEmpty);
   final landingEvents = [...openingEvents, if (!converted) click];
   expect(events, landingEvents);
   ads.taskStatus.complete(true);
-  await tester.tap(find.byIcon(Icons.arrow_back));
+  returnFromBrowser(tester);
   await tester.pumpAndSettle();
   expect(ads.statusQueries, [taskId]);
   final success = find.byType(PSPoGetAwardDog);
@@ -923,15 +918,12 @@ Future<void> _testRewardBannerClick(
   await trigger.init();
   _mockFortuneRewardPlugins(0);
 
-  final ads = _DialogAds()..legacyReward = legacyReward;
+  final ads = _DialogAds()
+    ..openLandingExternally = true
+    ..legacyReward = legacyReward;
   int? result;
   addTearDown(ads.shown.dispose);
-  final webView = _TestWebViewPlatform();
-  final previousWebView = WebViewPlatform.instance;
-  WebViewPlatform.instance = webView;
-  if (previousWebView != null) {
-    addTearDown(() => WebViewPlatform.instance = previousWebView);
-  }
+  final browser = FortuneBrowser();
   final previousTab = PigTabController.currentIndex.value;
   PigTabController.currentIndex.value = 0;
   addTearDown(() => PigTabController.currentIndex.value = previousTab);
@@ -1004,30 +996,32 @@ Future<void> _testRewardBannerClick(
   expect(ads.statusQueries, isEmpty);
 
   await tester.tap(banner(clicked));
-  expect(webView.loadedPages, isEmpty);
+  expect(browser.launched, isEmpty);
   await tester.pumpAndSettle();
   expect(result, PSFortuneAdEntry.rewardLandingResult);
   expect(find.byKey(entryKey, skipOffstage: false), findsNothing);
   expect(ads.clicks, [clicked]);
+  leaveForBrowser(tester);
+  await tester.pump();
   expect(ads.opened.single.rewardStage, 0);
   expect(ads.opened.single.rewardConfigKey, PSFortuneRewardConfig.remoteKey);
   final configuredReward = ads.opened.single.rewardAmount!;
   expect(configuredReward, inInclusiveRange(5, 10));
-  expect(webView.loadedPages, [clicked.landingPage]);
+  expect(browser.launched, [clicked.landingPage]);
   expect(ads.refreshes, isEmpty);
   expect(ads.statusQueries, isEmpty);
   expect(ads.impressions, [clicked]);
   expect(provider.ps_dolas_number, balance);
   final expectedTaskNum = placement == PSFortunePlacement.quizRewardBanner
-      ? 'wheelpop_banner'
-      : 'quizpop_banner';
+      ? 'quizpop_banner'
+      : 'wheelpop_banner';
   expect(events, [
     ('fa_chance', null, null),
     ('fa_impression', expectedTaskNum, 'pop'),
     ('fa_click', expectedTaskNum, 'pop'),
   ]);
 
-  await tester.tap(find.byIcon(Icons.arrow_back));
+  returnFromBrowser(tester);
   await tester.pumpAndSettle();
   expect(ads.statusQueries, [clicked.taskId]);
   expect(banner(clicked), findsNothing);
@@ -1067,7 +1061,7 @@ List<(String, Object?, Object?)> _recordFortuneEvents() {
   final events = <(String, Object?, Object?)>[];
   final previous = psFortuneAnalyticsSink;
   psFortuneAnalyticsSink = (name, details) {
-    events.add((name, details['task_num'], details['page']));
+    events.add((name, details['task_nun_string'], details['page']));
   };
   addTearDown(() => psFortuneAnalyticsSink = previous);
   return events;
@@ -1262,58 +1256,4 @@ class _PayoutDialogAds extends PSFortuneAds {
       shown.value = [_payoutOffer(progress: progress)];
     }
   }
-}
-
-class _TestWebViewPlatform extends WebViewPlatform {
-  final loadedPages = <Uri>[];
-
-  @override
-  PlatformWebViewController createPlatformWebViewController(
-    PlatformWebViewControllerCreationParams params,
-  ) => _TestWebViewController(params, loadedPages);
-
-  @override
-  PlatformNavigationDelegate createPlatformNavigationDelegate(
-    PlatformNavigationDelegateCreationParams params,
-  ) => _TestNavigationDelegate(params);
-
-  @override
-  PlatformWebViewWidget createPlatformWebViewWidget(
-    PlatformWebViewWidgetCreationParams params,
-  ) => _TestWebViewWidget(params);
-}
-
-class _TestWebViewController extends PlatformWebViewController {
-  _TestWebViewController(super.params, this.loadedPages)
-    : super.implementation();
-
-  final List<Uri> loadedPages;
-
-  @override
-  Future<void> setJavaScriptMode(JavaScriptMode javaScriptMode) async {}
-
-  @override
-  Future<void> setPlatformNavigationDelegate(
-    PlatformNavigationDelegate handler,
-  ) async {}
-
-  @override
-  Future<void> loadRequest(LoadRequestParams params) async =>
-      loadedPages.add(params.uri);
-}
-
-class _TestNavigationDelegate extends PlatformNavigationDelegate {
-  _TestNavigationDelegate(super.params) : super.implementation();
-
-  @override
-  Future<void> setOnNavigationRequest(
-    NavigationRequestCallback onNavigationRequest,
-  ) async {}
-}
-
-class _TestWebViewWidget extends PlatformWebViewWidget {
-  _TestWebViewWidget(super.params) : super.implementation();
-
-  @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
 }

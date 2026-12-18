@@ -14,6 +14,7 @@ import '../PSPigVC/PSPigHome.dart';
 import '../PSPigVC/PSPigQuiz.dart';
 import '../PSPigVC/PSPigWheel.dart';
 import '../PSTool/ps_extension_help.dart';
+import '../PSTool/ps_init_sdk.dart';
 
 class PigTabController {
   PigTabController._();
@@ -75,8 +76,10 @@ class _PigBottomExampleState extends State<PigBottomExample> {
 
   @override
   void initState() {
-    // TODO: implement initState
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) PSSDKHelpers().onHomeReached();
+    });
   }
 
   @override

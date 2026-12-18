@@ -15,6 +15,7 @@ public class Const {
     public static final String POSITION_BOTTOM = "kATBannerAdShowingPositionBottom";
     public static final String CUSTOM_EXT = "customExt";
     public static final String SHOW_CUSTOM_EXT = "showCustomExt";
+    public static final String SHOW_REQUEST_ID = "showRequestId";
 
     public static final String BACKGROUND_COLOR = "backgroundColorStr";
     public static final String TEXT_COLOR = "textColorStr";

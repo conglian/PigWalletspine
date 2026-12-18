@@ -35,15 +35,15 @@ public class TUInterstitialHelper {
     Activity mActivity;
     TUInterstitial mInterstitialAd;
     String mPlacementId;
+    private String trackedShowId;
+    private TUInterstitial trackedShow;
 
     public TUInterstitialHelper() {
         mActivity = FlutterPluginUtil.getActivity();
     }
 
-    private void initInterstitial(final String placementId) {
-        mPlacementId = placementId;
-        mInterstitialAd = new TUInterstitial(mActivity, placementId);
-        mInterstitialAd.setAdListener(new TUInterstitialExListener() {
+    private TUInterstitialExListener createAdListener(final String showRequestId) {
+        return new TUInterstitialExListener() {
             @Override
             public void onInterstitialAdReward(TUAdInfo atAdInfo) {
                 // The Flutter interstitial API has no reward event.
@@ -88,56 +88,64 @@ public class TUInterstitialHelper {
             public void onInterstitialAdClicked(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onInterstitialAdClicked: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.InterstitialCall, Const.InterstitialCallback.ClickCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onInterstitialAdShow(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onInterstitialAdShow: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.InterstitialCall, Const.InterstitialCallback.ShowCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onInterstitialAdClose(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onInterstitialAdClose: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.InterstitialCall, Const.InterstitialCallback.CloseCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
+                releaseTrackedShow(showRequestId);
             }
 
             @Override
             public void onInterstitialAdVideoStart(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onInterstitialAdVideoStart: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.InterstitialCall, Const.InterstitialCallback.PlayStartCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onInterstitialAdVideoEnd(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onInterstitialAdVideoEnd: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.InterstitialCall, Const.InterstitialCallback.PlayEndCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onInterstitialAdVideoError(AdError adError) {
                 MsgTools.printMsg("onInterstitialAdVideoError: " + mPlacementId + ", " + adError.getFullErrorInfo());
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.InterstitialCall, Const.InterstitialCallback.PlayFailCallbackKey,
-                        mPlacementId, null, adError.getFullErrorInfo());
+                        mPlacementId, null, adError.getFullErrorInfo(), showRequestId);
+                releaseTrackedShow(showRequestId);
             }
-        });
+        };
+    }
+
+    private void initInterstitial(final String placementId) {
+        mPlacementId = placementId;
+        mInterstitialAd = new TUInterstitial(mActivity, placementId);
+        mInterstitialAd.setAdListener(createAdListener(null));
 
         mInterstitialAd.setAdSourceStatusListener(new TUAdSourceStatusListener() {
             @Override
@@ -301,6 +309,40 @@ public class TUInterstitialHelper {
 
         mInterstitialAd.setLocalExtra(settings);
         mInterstitialAd.load();
+    }
+
+    public boolean showTrackedAd(String requestId) {
+        Activity activity = FlutterPluginUtil.getActivity();
+        if (mInterstitialAd == null || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return false;
+        }
+        // The SDK shares its load cache by placement. Keep each show's listener
+        // on its own instance so a later show cannot relabel an older callback.
+        TUInterstitial ad = new TUInterstitial(activity, mPlacementId);
+        if (!ad.isAdReady()) {
+            return false;
+        }
+        ad.setAdListener(createAdListener(requestId));
+        retainTrackedShow(requestId, ad);
+        try {
+            ad.show(activity);
+            return true;
+        } catch (RuntimeException error) {
+            releaseTrackedShow(requestId);
+            throw error;
+        }
+    }
+
+    private synchronized void retainTrackedShow(String requestId, TUInterstitial ad) {
+        trackedShowId = requestId;
+        trackedShow = ad;
+    }
+
+    private synchronized void releaseTrackedShow(String requestId) {
+        if (trackedShow != null && requestId != null && requestId.equals(trackedShowId)) {
+            trackedShow = null;
+            trackedShowId = null;
+        }
     }
 
     public void showInterstitialAd(final String scenario) {

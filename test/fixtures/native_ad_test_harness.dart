@@ -1,4 +1,3 @@
-import 'package:cloudx_flutter/cloudx.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,9 +16,15 @@ class AdCallbacks {
 }
 
 class NativeAdTestHarness {
-  NativeAdTestHarness(this.tester);
+  NativeAdTestHarness(this.tester) {
+    final clock = tester.binding.clock;
+    final start = clock.now();
+    manager = PSPigAds.forTest(
+      monotonicNow: () => clock.now().difference(start),
+    );
+  }
 
-  static const _channel = MethodChannel('cloudx_flutter_sdk');
+  static const _channel = MethodChannel('com.piggywallet.spinfun.pro/cloudx');
   static const _adjustChannel = MethodChannel('com.adjust.sdk/api');
   static const _facebookChannel = MethodChannel(
     'com.example.piggywalletspinearn/facebook',
@@ -27,18 +32,23 @@ class NativeAdTestHarness {
   static const _analyticsChannel = MethodChannel('flutter_tba_info');
 
   final WidgetTester tester;
-  final manager = PSPigAds.forTest();
+  late final PSPigAds manager;
   final loads = <String>[];
   final adCommands = <MethodCall>[];
   final readinessChecks = <String>[];
   final readyByMethod = <String, bool>{};
   final shows = <String>[];
+  final releases = <String>[];
+  final _requestIds = <String, String>{};
   Future<bool>? readiness;
   late BuildContext context;
+
+  String requestIdFor(String adUnitId) => _requestIds[adUnitId]!;
 
   static Future<NativeAdTestHarness> mount(
     WidgetTester tester, {
     bool topOnInterstitial = false,
+    bool topOnRewarded = false,
     bool deliverInitialLoadCallbacks = true,
   }) async {
     SharedPreferences.setMockInitialValues({});
@@ -72,20 +82,26 @@ class NativeAdTestHarness {
         },
       ),
     );
-    await CloudX.initialize(appKey: 'test');
-
-    await ads.configure(topOnInterstitial: topOnInterstitial);
+    await ads.configure(
+      topOnInterstitial: topOnInterstitial,
+      topOnRewarded: topOnRewarded,
+    );
     if (deliverInitialLoadCallbacks) {
       if (!topOnInterstitial) {
-        await ads.emit('OnInterstitialLoadedEvent', interstitialId);
+        await ads.emit('loaded', interstitialId);
       }
-      await ads.emit('OnRewardedLoadedEvent', rewardedId);
+      if (topOnRewarded) {
+        await ads.emitTopOnRewarded('rewardedVideoDidFinishLoading');
+      } else {
+        await ads.emit('loaded', rewardedId);
+      }
     }
     return ads;
   }
 
   Future<void> configure({
     bool topOnInterstitial = false,
+    bool topOnRewarded = false,
     bool compare = false,
     List<String> groupIds = const [],
   }) {
@@ -102,7 +118,13 @@ class NativeAdTestHarness {
             source: topOnInterstitial ? 'topon' : 'cloudx',
           ),
         ],
-        'nskdh_rv': [_unit(rewardedId, 'reward')],
+        'nskdh_rv': [
+          _unit(
+            rewardedId,
+            'reward',
+            source: topOnRewarded ? 'topon' : 'cloudx',
+          ),
+        ],
       }),
     );
   }
@@ -119,34 +141,40 @@ class NativeAdTestHarness {
   };
 
   Future<Object?> onMethodCall(MethodCall call) async {
+    final args = call.arguments as Map?;
+    final rewarded = args?['rewarded'] == true;
     switch (call.method) {
-      case 'isInitialized':
-        return true;
-      case 'isInterstitialReady':
-      case 'isRewardedReady':
+      case 'isReady':
+        final method = rewarded ? 'isRewardedReady' : 'isInterstitialReady';
+        readinessChecks.add(method);
+        return readyByMethod[method] ?? readiness ?? true;
       case 'hasInterstitialAdReady':
+      case 'rewardedVideoReady':
         readinessChecks.add(call.method);
         return readyByMethod[call.method] ?? readiness ?? true;
       case 'loadInterstitialAd':
+      case 'loadRewardedVideo':
         loads.add(call.method);
         return '';
-      case 'loadInterstitial':
-      case 'loadRewarded':
+      case 'load':
         adCommands.add(call);
-        loads.add(call.method);
-        return null;
-      case 'setRewardedExtraParameter':
-      case 'setInterstitialExtraParameter':
-        adCommands.add(call);
+        loads.add(rewarded ? 'loadRewarded' : 'loadInterstitial');
         return null;
       case 'getInterstitialValidAds':
+      case 'getRewardedVideoValidAds':
         return '[]';
       case 'showInterstitialAd':
+      case 'showRewardedVideo':
+        _requestIds[args!['placementID'] as String] =
+            args['showRequestId'] as String;
         shows.add(call.method);
         return '';
-      case 'showInterstitial':
-      case 'showRewarded':
-        shows.add(call.method);
+      case 'show':
+        _requestIds[args!['adUnitId'] as String] = args['requestId'] as String;
+        shows.add(rewarded ? 'showRewarded' : 'showInterstitial');
+        return null;
+      case 'release':
+        releases.add(args!['requestId'] as String);
         return null;
       default:
         return null;
@@ -177,34 +205,80 @@ class NativeAdTestHarness {
   Future<void> emit(
     String event,
     String id, {
+    String? requestId,
+    bool includeRequestId = true,
     double revenue = 0,
-    String error = 'Test display failure',
+    String? error,
+    int? errorCode,
+    Object? platformCode,
   }) async {
     await _emit(
       _channel,
       MethodCall(event, {
         'adUnitId': id,
-        'ad': {
-          'adUnitId': id,
-          'adFormat': id == interstitialId ? 'interstitial' : 'rewarded',
-          'revenue': revenue,
-        },
-        'error': {'code': 4006, 'message': error},
+        'rewarded': id == rewardedId,
+        if (includeRequestId) 'requestId': requestId ?? _requestIds[id],
+        'adFormat': id == rewardedId ? 'rewarded' : 'interstitial',
+        'revenue': revenue,
+        'networkName': 'test_network',
+        'error': ?error,
+        'errorCode': ?errorCode,
+        'platformCode': ?platformCode,
       }),
     );
   }
 
   Future<void> emitTopOnInterstitial(
     String event, {
+    String? requestId,
+    bool includeRequestId = true,
+    String message = 'Test TopOn interstitial callback',
     Map<String, Object> extras = const {},
-  }) async {
-    await _emit(
+  }) => _emitTopOn(
+    'InterstitialCall',
+    interstitialId,
+    event,
+    requestId: requestId,
+    includeRequestId: includeRequestId,
+    message: message,
+    extras: extras,
+  );
+
+  Future<void> emitTopOnRewarded(
+    String event, {
+    String? requestId,
+    Map<String, Object> extras = const {},
+  }) => _emitTopOn(
+    'RewardedVideoCall',
+    rewardedId,
+    event,
+    requestId: requestId,
+    message: 'Test TopOn rewarded callback',
+    extras: extras,
+  );
+
+  Future<void> _emitTopOn(
+    String method,
+    String id,
+    String event, {
+    String? requestId,
+    bool includeRequestId = true,
+    required String message,
+    Map<String, Object> extras = const {},
+  }) {
+    final nativeRequestId = requestId ?? _requestIds[id];
+    return _emit(
       AnythinkSdk.channel,
-      MethodCall('InterstitialCall', {
-        'placementID': interstitialId,
+      MethodCall(method, {
+        'placementID': id,
         'callbackName': event,
-        'requestMessage': 'Test TopOn interstitial callback',
-        'extraDic': {'publisher_revenue': 0.0, ...extras},
+        'requestMessage': message,
+        'extraDic': {
+          'publisher_revenue': 0.0,
+          if (includeRequestId && nativeRequestId != null)
+            'showRequestId': nativeRequestId,
+          ...extras,
+        },
       }),
     );
   }

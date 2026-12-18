@@ -17,12 +17,16 @@ import com.thinkup.flutter.utils.FlutterPluginUtil;
 import com.thinkup.flutter.utils.MsgTools;
 import com.thinkup.flutter.utils.Utils;
 
+import org.json.JSONException;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import io.flutter.Log;
 import io.flutter.plugin.common.BinaryMessenger;
@@ -30,6 +34,9 @@ import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 
 public class TUFlutterEventManager {
+
+    private static final Pattern ERROR_CODE = Pattern.compile("\\bcode:\\s*\\[([^\\]]+)\\]", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PLATFORM_CODE = Pattern.compile("\\bplatformCode:\\s*\\[([^\\]]+)\\]", Pattern.CASE_INSENSITIVE);
 
     private static TUFlutterEventManager sInstance;
 
@@ -197,6 +204,37 @@ public class TUFlutterEventManager {
     public void sendCallbackMsgToFlutter(String callName, String callbackName, String placementId, String atAdInfoString, String errorMsg) {
         this.sendCallbackMsgToFlutter(callName, callbackName, placementId, atAdInfoString, errorMsg, null);
     }
+
+    public void sendFullscreenCallback(String callName, String callbackName, String placementId,
+                                       String adInfo, String error, String requestId) {
+        if (requestId == null) {
+            sendCallbackMsgToFlutter(callName, callbackName, placementId, adInfo, error);
+            return;
+        }
+        Map<String, Object> info = new HashMap<>();
+        if (adInfo != null) {
+            try {
+                info.putAll(Utils.jsonStrToMap(adInfo));
+            } catch (JSONException parseError) {
+                Log.e(MsgTools.TAG, "Invalid fullscreen ad metadata: " + callbackName, parseError);
+            }
+        }
+        info.put(Const.SHOW_REQUEST_ID, requestId);
+        if (error != null) {
+            putErrorCode(info, "errorCode", ERROR_CODE, error);
+            putErrorCode(info, "platformCode", PLATFORM_CODE, error);
+        }
+        sendCallbackToFlutter(callName, callbackName, placementId, info, error);
+    }
+
+    private static void putErrorCode(Map<String, Object> info, String key, Pattern pattern, String error) {
+        Matcher match = pattern.matcher(error);
+        if (match.find()) {
+            String value = match.group(1).trim();
+            if (!value.isEmpty()) info.put(key, value);
+        }
+    }
+
     public void sendCallbackToFlutter(String callName, String callbackName, String placementId, Map<String, Object> infoMap, String errorMsg) {
         this.sendCallbackMsgToFlutter(callName, callbackName, placementId, infoMap, errorMsg, null);
     }

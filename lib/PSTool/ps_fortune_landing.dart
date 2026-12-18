@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'PSFortuneAds.dart';
 import 'ps_WebKitView.dart';
@@ -30,7 +33,7 @@ Future<bool> grantPSFortuneLandingReward(
   );
 }
 
-/// 把 WebView 和外部应用返回关联到同一次广告点击。
+/// 打开时选定环境，两种返回方式均核验本次点击锁定的任务。
 Future<void> openPSFortuneLanding({
   required NavigatorState navigator,
   required PSFortuneAds ads,
@@ -38,7 +41,10 @@ Future<void> openPSFortuneLanding({
   required String title,
   Future<bool> Function(PSFortuneRewardRequest)? onCompleted,
 }) async {
-  if (!navigator.mounted) {
+  final url = session.landingPage;
+  if (!navigator.mounted ||
+      url.host.isEmpty ||
+      (url.scheme != 'https' && url.scheme != 'http')) {
     ads.cancelLanding(session);
     return;
   }
@@ -46,18 +52,42 @@ Future<void> openPSFortuneLanding({
   final complete =
       onCompleted ??
       (reward) => grantPSFortuneLandingReward(reward, navigator: navigator);
-  var returnedFromExternalApp = false;
+  void markOpened() => ads.markLandingOpened(session, onCompleted: complete);
+
+  final external = ads.openLandingExternally;
+  if (external) {
+    if (!await _openInBrowser(url, markOpened)) {
+      ads.cancelLanding(session);
+      return;
+    }
+  } else {
+    try {
+      await _openInApp(navigator, url, title);
+    } catch (_) {
+      ads.cancelLanding(session);
+      rethrow;
+    }
+    // beginClick 已锁定任务。等路由关闭才交给服务，避免临时切后台提前核验。
+    markOpened();
+  }
+  await ads.finishLanding(
+    session,
+    onCompleted: complete,
+    fromExternalReturn: external,
+  );
+}
+
+Future<void> _openInApp(NavigatorState navigator, Uri url, String title) async {
   late final MaterialPageRoute<void> route;
   route = MaterialPageRoute<void>(
     builder: (_) => PSWebkitview(
-      url: session.landingPage.toString(),
+      url: url.toString(),
       title: title,
       onExternalReturn: () {
-        // 外部返回时只移除对应的落地页，保留后来覆盖它的路由。
+        // H5 拉起商店等外部应用后，只移除本次落地页，保留上层弹窗。
         final binding = WidgetsBinding.instance;
         binding.addPostFrameCallback((_) {
           if (!navigator.mounted || !route.isActive) return;
-          returnedFromExternalApp = true;
           if (route.isCurrent) {
             navigator.pop();
           } else {
@@ -68,18 +98,40 @@ Future<void> openPSFortuneLanding({
       },
     ),
   );
-  late final Future<void> closed;
-  try {
-    closed = navigator.push(route);
-  } catch (_) {
-    ads.cancelLanding(session);
-    rethrow;
-  }
-  ads.markLandingOpened(session, onCompleted: complete);
-  await closed;
-  await ads.finishLanding(
-    session,
-    onCompleted: complete,
-    fromExternalReturn: returnedFromExternalApp,
+  await navigator.push(route);
+}
+
+Future<bool> _openInBrowser(Uri url, VoidCallback markOpened) async {
+  // 系统可能先切到浏览器，随后才返回 launchUrl 的结果。
+  final departed = Completer<void>();
+  final returned = Completer<void>();
+  final listener = AppLifecycleListener(
+    onStateChange: (state) {
+      if (state == AppLifecycleState.hidden ||
+          state == AppLifecycleState.paused) {
+        if (!departed.isCompleted) departed.complete();
+      } else if (state == AppLifecycleState.resumed &&
+          departed.isCompleted &&
+          !returned.isCompleted) {
+        returned.complete();
+      }
+    },
   );
+  try {
+    final opened = await launchUrl(
+      url,
+      mode: LaunchMode.externalApplication,
+    ).timeout(const Duration(seconds: 5));
+    if (!opened) return false;
+    // 只限制离开应用的等待时间，不限制用户在浏览器中停留的时间。
+    await departed.future.timeout(const Duration(seconds: 3));
+    markOpened();
+    await returned.future;
+    return true;
+  } on Exception catch (error) {
+    debugPrint('FA browser launch failed: ${error.runtimeType}');
+    return false;
+  } finally {
+    listener.dispose();
+  }
 }

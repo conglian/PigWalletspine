@@ -40,6 +40,24 @@ public class TUAdRewardVideoManger implements HandleThinkUpMethod {
     public boolean handleMethodCall(@NonNull MethodCall methodCall, @NonNull MethodChannel.Result result) {
 
         String placementID = methodCall.argument(Const.PLACEMENT_ID);
+        String requestId = methodCall.argument(Const.SHOW_REQUEST_ID);
+        if ("showRewardedVideo".equals(methodCall.method) && requestId != null) {
+            if (TextUtils.isEmpty(placementID)) {
+                result.error("AD_SHOW_UNAVAILABLE", "Missing ad placement", null);
+                return true;
+            }
+            try {
+                if (getHelper(placementID).showTrackedAd(requestId)) {
+                    result.success("succeed");
+                } else {
+                    result.error("AD_SHOW_UNAVAILABLE", "Ad or Activity unavailable", null);
+                }
+            } catch (RuntimeException error) {
+                result.error("AD_SHOW_ERROR", error.getMessage(), null);
+            }
+            return true;
+        }
+
         String placementIDs = methodCall.argument(Const.PLACEMENT_ID_Multi);
 
         String[] placementIdArr = null;

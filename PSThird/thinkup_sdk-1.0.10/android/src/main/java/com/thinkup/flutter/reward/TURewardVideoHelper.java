@@ -35,15 +35,15 @@ public class TURewardVideoHelper {
     Activity mActivity;
     TURewardVideoAd mRewardVideoAd;
     String mPlacementId;
+    private String trackedShowId;
+    private TURewardVideoAd trackedShow;
 
     public TURewardVideoHelper() {
         mActivity = FlutterPluginUtil.getActivity();
     }
 
-    private void initRewardVideo(final String placementId) {
-        mPlacementId = placementId;
-        mRewardVideoAd = new TURewardVideoAd(mActivity, placementId);
-        mRewardVideoAd.setAdListener(new TURewardVideoExListener() {
+    private TURewardVideoExListener createAdListener(final String showRequestId) {
+        return new TURewardVideoExListener() {
             @Override
             public void onRewardFailed(TUAdInfo atAdInfo) {
                 //todo
@@ -70,45 +70,45 @@ public class TURewardVideoHelper {
             public void onRewardedVideoAdAgainPlayStart(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdAgainPlayStart: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.AgainPlayStartCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onRewardedVideoAdAgainPlayEnd(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdAgainPlayEnd: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.AgainPlayEndCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onRewardedVideoAdAgainPlayFailed(AdError adError, TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdAgainPlayFailed: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.AgainPlayFailCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), adError.getFullErrorInfo(), showRequestId);
             }
 
             @Override
             public void onRewardedVideoAdAgainPlayClicked(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdAgainPlayClicked: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.AgainClickCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onAgainReward(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onAgainReward: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.AgainRewardCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
@@ -139,56 +139,64 @@ public class TURewardVideoHelper {
             public void onRewardedVideoAdPlayStart(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdPlayStart: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.PlayStartCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onRewardedVideoAdPlayEnd(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdPlayEnd: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.PlayEndCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onRewardedVideoAdPlayFailed(AdError adError, TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdPlayFailed: " + mPlacementId + ", " + adError.getFullErrorInfo());
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.PlayFailCallbackKey,
-                        mPlacementId, atAdInfo.toString(), adError.getFullErrorInfo());
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), adError.getFullErrorInfo(), showRequestId);
+                releaseTrackedShow(showRequestId);
             }
 
             @Override
             public void onRewardedVideoAdClosed(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdClosed: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.CloseCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
+                releaseTrackedShow(showRequestId);
             }
 
             @Override
             public void onRewardedVideoAdPlayClicked(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onRewardedVideoAdPlayClicked: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.ClickCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
 
             @Override
             public void onReward(TUAdInfo atAdInfo) {
                 MsgTools.printMsg("onReward: " + mPlacementId);
 
-                TUFlutterEventManager.getInstance().sendCallbackMsgToFlutter(
+                TUFlutterEventManager.getInstance().sendFullscreenCallback(
                         Const.CallbackMethodCall.rewardedVideoCall, Const.RewardVideoCallback.RewardCallbackKey,
-                        mPlacementId, atAdInfo.toString(), null);
+                        mPlacementId, atAdInfo == null ? null : atAdInfo.toString(), null, showRequestId);
             }
-        });
+        };
+    }
+
+    private void initRewardVideo(final String placementId) {
+        mPlacementId = placementId;
+        mRewardVideoAd = new TURewardVideoAd(mActivity, placementId);
+        mRewardVideoAd.setAdListener(createAdListener(null));
 
         mRewardVideoAd.setAdSourceStatusListener(new TUAdSourceStatusListener() {
             @Override
@@ -348,6 +356,40 @@ public class TURewardVideoHelper {
 
         mRewardVideoAd.setLocalExtra(settings);
         mRewardVideoAd.load();
+    }
+
+    public boolean showTrackedAd(String requestId) {
+        Activity activity = FlutterPluginUtil.getActivity();
+        if (mRewardVideoAd == null || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return false;
+        }
+        // The SDK shares its load cache by placement. Keep each show's listener
+        // on its own instance so a later show cannot relabel an older callback.
+        TURewardVideoAd ad = new TURewardVideoAd(activity, mPlacementId);
+        if (!ad.isAdReady()) {
+            return false;
+        }
+        ad.setAdListener(createAdListener(requestId));
+        retainTrackedShow(requestId, ad);
+        try {
+            ad.show(activity);
+            return true;
+        } catch (RuntimeException error) {
+            releaseTrackedShow(requestId);
+            throw error;
+        }
+    }
+
+    private synchronized void retainTrackedShow(String requestId, TURewardVideoAd ad) {
+        trackedShowId = requestId;
+        trackedShow = ad;
+    }
+
+    private synchronized void releaseTrackedShow(String requestId) {
+        if (trackedShow != null && requestId != null && requestId.equals(trackedShowId)) {
+            trackedShow = null;
+            trackedShowId = null;
+        }
     }
 
     public void showRewardedVideo(final String scenario) {

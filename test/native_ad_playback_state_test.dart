@@ -3,16 +3,39 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:piggywalletspinearn/PSTool/ps_ad_manger.dart';
 
 import 'fixtures/native_ad_test_harness.dart';
 
 void main() {
+  testWidgets('uncached app ads cannot report a successful close', (
+    tester,
+  ) async {
+    final harness = await NativeAdTestHarness.mount(tester);
+    final ads = PSPigAds();
+    expect(ads.skipAd, isFalse);
+    for (final placement in ['nskdh_launch', 'test_rv']) {
+      final cacheResponses = <bool>[];
+      ads.ps_showAd(
+        harness.context,
+        placement,
+        showDialog: false,
+        onCacheResponse: cacheResponses.add,
+        adDidClosed: (_) => fail('No SDK ad was shown'),
+      );
+      await tester.pump();
+      expect(cacheResponses, [false]);
+      expect(ads.is_showAd, isFalse);
+    }
+  });
+
   testWidgets(
-    'reports numeric TopOn experiment IDs from the display callback',
+    'updates only the Android experiment property for the displayed format',
     (tester) async {
       final ads = await NativeAdTestHarness.mount(
         tester,
         topOnInterstitial: true,
+        topOnRewarded: true,
       );
       const channel = MethodChannel(
         'com.piggywallet.spinfun.pro/user_properties',
@@ -35,10 +58,23 @@ void main() {
         extras: {'segment_id': 0, 'abtest_id': 48},
       );
       expect(properties, [
-        {'topon_SegmentId': '0', 'topon_ABTestId': '48'},
+        {'topon_SegmentId': '0', 'topon_ABTestId_int': '48'},
       ]);
       await ads.emitTopOnInterstitial('interstitialAdDidClose');
       expect(request.closeResults, [true]);
+
+      await tester.pump(const Duration(milliseconds: 350));
+      ads.show('topon_group_rv');
+      await tester.pump();
+      await ads.emitTopOnRewarded(
+        'rewardedVideoDidStartPlaying',
+        extras: {'abtest_id': 'exp-R'},
+      );
+      expect(properties, [
+        {'topon_SegmentId': '0', 'topon_ABTestId_int': '48'},
+        {'topon_ABTestId_rv': 'exp-R'},
+      ]);
+      await ads.emitTopOnRewarded('rewardedVideoDidClose');
     },
   );
 
@@ -50,8 +86,8 @@ void main() {
       deliverInitialLoadCallbacks: false,
     );
     await ads.configure(compare: true);
-    await ads.emit('OnInterstitialLoadedEvent', interstitialId, revenue: 0.2);
-    await ads.emit('OnRewardedLoadedEvent', rewardedId, revenue: 0.1);
+    await ads.emit('loaded', interstitialId, revenue: 0.2);
+    await ads.emit('loaded', rewardedId, revenue: 0.1);
     ads.readyByMethod['isInterstitialReady'] = false;
 
     final fallback = ads.show('fallback_rv');
@@ -59,8 +95,8 @@ void main() {
     expect(ads.readinessChecks, ['isInterstitialReady', 'isRewardedReady']);
     expect(ads.shows, ['showRewarded']);
     expect(ads.loads.where((load) => load == 'loadInterstitial'), hasLength(2));
-    await ads.emit('OnRewardedDisplayedEvent', rewardedId);
-    await ads.emit('OnRewardedHiddenEvent', rewardedId);
+    await ads.emit('displayed', rewardedId);
+    await ads.emit('closed', rewardedId);
     expect(fallback.closeResults, [true]);
   });
 
@@ -71,9 +107,10 @@ void main() {
     final attempt = ads.show('overlap_int');
     await tester.pump();
     await ads.emit(
-      'OnInterstitialDisplayFailedEvent',
+      'displayFailed',
       interstitialId,
-      error: '4006 / ALREADY_SHOWING',
+      errorCode: 4006,
+      platformCode: 'ALREADY_SHOWING',
     );
     expect(attempt.closeResults, [false]);
     expect(ads.manager.canAutoShowOnResume, isFalse);
@@ -83,39 +120,63 @@ void main() {
     expect(ads.shows, ['showInterstitial']);
     await tester.pump(const Duration(seconds: 1));
     expect(ads.shows, ['showInterstitial', 'showRewarded']);
-    await ads.emit('OnRewardedDisplayFailedEvent', rewardedId);
+    await ads.emit('displayFailed', rewardedId);
     expect(retry.closeResults, [false]);
   });
 
-  testWidgets('sends CloudX tags before both ad loads and clears old tags', (
+  testWidgets('does not impose overlap cooldown on a CloudX 4006 TIMEOUT', (
+    tester,
+  ) async {
+    final ads = await NativeAdTestHarness.mount(tester);
+    final attempt = ads.show('sdk_timeout_int');
+    await tester.pump();
+    await ads.emit(
+      'displayFailed',
+      interstitialId,
+      error: 'Ad presentation timed out',
+      errorCode: 4006,
+      platformCode: 'TIMEOUT',
+    );
+    expect(attempt.closeResults, [false]);
+    expect(ads.manager.canAutoShowOnResume, isTrue);
+
+    final retry = ads.show('after_timeout_rv');
+    await tester.pump();
+    expect(ads.shows, ['showInterstitial', 'showRewarded']);
+    await ads.emit('displayed', rewardedId);
+    await ads.emit('closed', rewardedId);
+    expect(retry.closeResults, [true]);
+  });
+
+  testWidgets('sends CloudX tags with both loads and clears old tags', (
     tester,
   ) async {
     final ads = await NativeAdTestHarness.mount(tester);
     ads.adCommands.clear();
     await ads.configure(groupIds: ['A', 'B']);
-    expect(ads.adCommands.map((call) => call.method), [
-      'setInterstitialExtraParameter',
-      'setRewardedExtraParameter',
-      'loadInterstitial',
-      'loadRewarded',
+    expect(ads.adCommands.map((call) => call.method), ['load', 'load']);
+    expect(ads.adCommands.map((call) => call.arguments['adUnitId']), [
+      interstitialId,
+      rewardedId,
     ]);
-    expect(ads.adCommands.take(2).map((call) => call.arguments['key']), [
-      'tags',
-      'tags',
+    expect(ads.adCommands.map((call) => call.arguments['rewarded']), [
+      false,
+      true,
     ]);
-    expect(ads.adCommands.take(2).map((call) => call.arguments['value']), [
+    expect(ads.adCommands.map((call) => call.arguments['tags']), [
       ['A', 'B'],
       ['A', 'B'],
     ]);
-    await ads.emit('OnInterstitialLoadedEvent', interstitialId);
-    await ads.emit('OnRewardedLoadedEvent', rewardedId);
+    await ads.emit('loaded', interstitialId);
+    await ads.emit('loaded', rewardedId);
     ads.adCommands.clear();
 
     await ads.configure();
-    expect(ads.adCommands.take(2).map((call) => call.arguments['value']), [
-      null,
-      null,
-    ]);
+    expect(ads.adCommands.map((call) => call.method), ['load', 'load']);
+    expect(
+      ads.adCommands.map((call) => call.arguments['tags']),
+      everyElement(anyOf(isNull, isEmpty)),
+    );
   });
 
   testWidgets('rejects overlapping requests while preparing and playing', (
@@ -143,7 +204,7 @@ void main() {
     readiness.complete(true);
     await tester.pump();
     expect(ads.shows, ['showInterstitial']);
-    await ads.emit('OnInterstitialDisplayedEvent', interstitialId);
+    await ads.emit('displayed', interstitialId);
 
     final whilePlaying = ads.show('playing_rv');
     await tester.pump();
@@ -151,10 +212,34 @@ void main() {
     expect(whilePlaying.closeResults, isEmpty);
     expect(ads.shows, ['showInterstitial']);
 
-    await ads.emit('OnInterstitialHiddenEvent', interstitialId);
+    await ads.emit('closed', interstitialId);
     expect(interstitial.closeResults, [true]);
     expect(duplicate.closeResults, isEmpty);
     expect(ads.manager.is_showAd, isFalse);
+  });
+
+  testWidgets('waits 350 ms after a close before dispatching another show', (
+    tester,
+  ) async {
+    final ads = await NativeAdTestHarness.mount(tester);
+    final first = ads.show('first_int');
+    await tester.pump();
+    await ads.emit('displayed', interstitialId);
+    await ads.emit('closed', interstitialId);
+    expect(first.closeResults, [true]);
+
+    await tester.pump(const Duration(milliseconds: 185));
+    final next = ads.show('quick_followup_rv');
+    await tester.pump();
+    expect(ads.shows, ['showInterstitial']);
+    await tester.pump(const Duration(milliseconds: 164));
+    expect(ads.shows, ['showInterstitial']);
+
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(ads.shows, ['showInterstitial', 'showRewarded']);
+    await ads.emit('displayed', rewardedId);
+    await ads.emit('closed', rewardedId);
+    expect(next.closeResults, [true]);
   });
 
   testWidgets('ignores another ad close and releases on display failure', (
@@ -166,18 +251,22 @@ void main() {
     await tester.pump();
     expect(ads.shows, ['showInterstitial']);
 
-    await ads.emit('OnRewardedHiddenEvent', rewardedId);
+    await ads.emit(
+      'closed',
+      rewardedId,
+      requestId: ads.requestIdFor(interstitialId),
+    );
     expect(interstitial.closeResults, isEmpty);
     expect(ads.manager.is_showAd, isTrue);
 
-    await ads.emit('OnInterstitialDisplayFailedEvent', interstitialId);
+    await ads.emit('displayFailed', interstitialId);
     expect(interstitial.closeResults, [false]);
     expect(ads.manager.is_showAd, isFalse);
 
     final rewarded = ads.show('next_rv');
     await tester.pump();
     expect(ads.shows, ['showInterstitial', 'showRewarded']);
-    await ads.emit('OnRewardedHiddenEvent', rewardedId);
+    await ads.emit('closed', rewardedId);
     expect(rewarded.closeResults, [false]);
     expect(ads.manager.is_showAd, isFalse);
   });
@@ -191,78 +280,99 @@ void main() {
     await tester.pump();
     expect(ads.shows, ['showInterstitial']);
 
-    await tester.pump(const Duration(seconds: 5));
+    final showId = ads.requestIdFor(interstitialId);
+    await tester.pump(const Duration(seconds: 29));
     expect(ads.manager.is_showAd, isTrue);
     expect(interstitial.closeResults, isEmpty);
 
-    await tester.pump(const Duration(minutes: 3));
+    await tester.pump(const Duration(seconds: 1));
     expect(ads.manager.is_showAd, isFalse);
     expect(interstitial.closeResults, [false]);
+    expect(ads.releases, [showId]);
 
     final rewarded = ads.show('after_timeout_rv');
     await tester.pump();
     expect(ads.shows, ['showInterstitial', 'showRewarded']);
 
-    await ads.emit('OnInterstitialHiddenEvent', interstitialId);
+    await ads.emit('closed', interstitialId);
     expect(interstitial.closeResults, [false]);
     expect(rewarded.closeResults, isEmpty);
     expect(ads.manager.is_showAd, isTrue);
 
-    await ads.emit('OnRewardedDisplayFailedEvent', rewardedId);
+    await ads.emit('displayFailed', rewardedId);
     expect(rewarded.closeResults, [false]);
   });
 
-  testWidgets('suspends the displayed ad timeout while backgrounded', (
-    tester,
-  ) async {
-    final ads = await NativeAdTestHarness.mount(tester);
+  for (final (phase, timeout) in [
+    ('display', const Duration(seconds: 30)),
+    ('close', const Duration(minutes: 2)),
+  ]) {
+    testWidgets('preserves the $phase timeout across background switches', (
+      tester,
+    ) async {
+      final ads = await NativeAdTestHarness.mount(tester);
+      final attempt = ads.show('suspended_int');
+      await tester.pump();
+      if (phase == 'close') await ads.emit('displayed', interstitialId);
+      final requestId = ads.requestIdFor(interstitialId);
+      await tester.pump(timeout - const Duration(seconds: 8));
 
-    final interstitial = ads.show('suspended_int');
-    await tester.pump();
-    expect(ads.shows, ['showInterstitial']);
-    await ads.emit('OnInterstitialDisplayedEvent', interstitialId);
+      await ads.moveTo(AppLifecycleState.paused);
+      await tester.pump(const Duration(minutes: 3));
+      expect(attempt.closeResults, isEmpty);
+      expect(ads.manager.canAutoShowOnResume, isFalse);
 
-    await ads.moveTo(AppLifecycleState.paused);
-    await tester.pump(const Duration(minutes: 3));
-    expect(ads.manager.is_showAd, isTrue);
-    expect(interstitial.closeResults, isEmpty);
+      await ads.moveTo(AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 3));
+      await ads.moveTo(AppLifecycleState.inactive);
+      await tester.pump(const Duration(milliseconds: 100));
+      await ads.moveTo(AppLifecycleState.resumed);
+      expect(ads.manager.canAutoShowOnResume, isFalse);
 
-    await ads.moveTo(AppLifecycleState.resumed);
-    await tester.pump(const Duration(seconds: 5));
-    expect(ads.manager.is_showAd, isTrue);
-    expect(interstitial.closeResults, isEmpty);
+      await tester.pump(const Duration(seconds: 4));
+      expect(attempt.closeResults, isEmpty);
+      expect(ads.manager.is_showAd, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expect(attempt.closeResults, [false]);
+      expect(ads.manager.is_showAd, isFalse);
+      expect(ads.releases, [requestId]);
+    });
+  }
 
-    await tester.pump(const Duration(minutes: 3));
-    expect(ads.manager.is_showAd, isFalse);
-    expect(interstitial.closeResults, [false]);
-    await ads.emit('OnInterstitialHiddenEvent', interstitialId);
-  });
+  testWidgets(
+    'ignores old CloudX callbacks after the same unit displays again',
+    (tester) async {
+      final ads = await NativeAdTestHarness.mount(tester);
+      final timedOut = ads.show('first_int');
+      await tester.pump();
+      final firstId = ads.requestIdFor(interstitialId);
+      await ads.emit('displayed', interstitialId);
+      await tester.pump(const Duration(minutes: 2));
+      expect(timedOut.closeResults, [false]);
+      expect(ads.releases, [firstId]);
 
-  testWidgets('ignores a timed out close before the reused unit displays', (
-    tester,
-  ) async {
-    final ads = await NativeAdTestHarness.mount(tester);
-    final timedOut = ads.show('first_int');
-    await tester.pump();
-    await ads.emit('OnInterstitialDisplayedEvent', interstitialId);
-    await tester.pump(const Duration(minutes: 3));
-    expect(timedOut.closeResults, [false]);
+      await ads.emit('loaded', interstitialId);
+      final next = ads.show('second_int');
+      await tester.pump();
+      expect(ads.shows, ['showInterstitial', 'showInterstitial']);
+      final secondId = ads.requestIdFor(interstitialId);
+      expect(secondId, isNot(firstId));
+      await ads.emit('displayed', interstitialId);
 
-    await ads.emit('OnInterstitialLoadedEvent', interstitialId);
-    final next = ads.show('second_int');
-    await tester.pump();
-    expect(ads.shows, ['showInterstitial', 'showInterstitial']);
+      await ads.emit('closed', interstitialId, requestId: firstId);
+      await ads.emit('displayFailed', interstitialId, requestId: firstId);
+      await ads.emit('closed', interstitialId, includeRequestId: false);
+      expect(next.closeResults, isEmpty);
+      expect(ads.manager.is_showAd, isTrue);
+      expect(ads.releases, [firstId]);
 
-    await ads.emit('OnInterstitialHiddenEvent', interstitialId);
-    expect(timedOut.closeResults, [false]);
-    expect(next.closeResults, isEmpty);
-    expect(ads.manager.is_showAd, isTrue);
-
-    await ads.emit('OnInterstitialDisplayedEvent', interstitialId);
-    await ads.emit('OnInterstitialHiddenEvent', interstitialId);
-    expect(next.closeResults, [true]);
-    expect(ads.manager.is_showAd, isFalse);
-  });
+      await ads.emit('closed', interstitialId);
+      expect(timedOut.closeResults, [false]);
+      expect(next.closeResults, [true]);
+      expect(ads.manager.is_showAd, isFalse);
+      expect(ads.releases, [firstId, secondId]);
+    },
+  );
 
   testWidgets('discards SDK readiness returned after the request times out', (
     tester,
@@ -287,7 +397,7 @@ void main() {
     expect(ads.shows, ['showRewarded']);
     expect(ads.manager.is_showAd, isTrue);
 
-    await ads.emit('OnRewardedDisplayFailedEvent', rewardedId);
+    await ads.emit('displayFailed', rewardedId);
     expect(next.closeResults, [false]);
   });
 }

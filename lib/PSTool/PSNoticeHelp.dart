@@ -101,8 +101,9 @@ class PSNoticeHelp with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_ready && state == AppLifecycleState.resumed)
-      refreshNotificationPermission();
+    if (state != AppLifecycleState.resumed) return;
+    if (_ready) refreshNotificationPermission();
+    unawaited(_showPendingResumeInterstitial());
   }
 
   /// 从系统设置授权后只恢复未来任务，不读取、重放历史通知。
@@ -733,16 +734,52 @@ class PSNoticeHelp with WidgetsBindingObserver {
   }
 
   bool _lifecycleListening = false;
+  bool _resumeInterstitialPending = false;
+
+  Future<void> _showPendingResumeInterstitial() async {
+    final binding = WidgetsBinding.instance;
+    if (!_resumeInterstitialPending ||
+        binding.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+
+    await binding.endOfFrame;
+    if (!_resumeInterstitialPending ||
+        binding.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _resumeInterstitialPending = false;
+
+    final context = homeKey.currentContext;
+    if (context == null || !context.mounted) {
+      'Resume interstitial skipped: home unavailable'.log();
+      return;
+    }
+
+    final ads = PSPigAds();
+    if (!ads.canAutoShowOnResume) {
+      'Resume interstitial skipped: ad active or cooling down'.log();
+      return;
+    }
+    ads.ps_showAd(
+      context,
+      'nskdh_launch',
+      showDialog: false,
+      onCacheResponse: (_) {},
+      adDidClosed: (_) {},
+    );
+  }
 
   Future<void> _initLifecycleListener() async {
     if (_lifecycleListening) return;
     _lifecycleListening = true;
 
-    FlutterLifecycleDetector().onBackgroundChange.listen((isBackground) async {
+    FlutterLifecycleDetector().onBackgroundChange.listen((isBackground) {
       /// `isBackground` is true => background
       /// `isBackground` is false => foreground
       print('Status background $isBackground');
       if (isBackground == true) {
+        _resumeInterstitialPending = false;
         print('App进入后台');
         // SJAudioUtils().pauseBGM();
         PSFKManger().ps_add_tabsession_custom();
@@ -763,17 +800,13 @@ class PSNoticeHelp with WidgetsBindingObserver {
         });
         // 执行前台逻辑
         ps_session_fire();
-        await WidgetsBinding.instance.endOfFrame;
-        final context = homeKey.currentContext;
-        if (context != null && context.mounted && PSPigAds().canAutoShowOnResume) {
-          PSPigAds().ps_showAd(
-            context,
-            'nskdh_launch',
-            showDialog: false,
-            onCacheResponse: (onCacheResponse) {},
-            adDidClosed: (adDidClosed) {},
-          );
+        if (PSPigAds().is_showAd) {
+          'Resume interstitial skipped: ad active on foreground'.log();
+          return;
         }
+        // Android can report foreground before the Flutter view regains focus.
+        _resumeInterstitialPending = true;
+        unawaited(_showPendingResumeInterstitial());
       }
     });
   }

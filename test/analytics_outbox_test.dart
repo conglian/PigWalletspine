@@ -94,58 +94,128 @@ void main() {
     expect(await (files.single as File).readAsString(), contains('timed-out'));
   });
 
+  for (final (placement, task, page) in [
+    (PSFortunePlacement.homeIcon, 'home_icon', 'home'),
+    (PSFortunePlacement.quizIcon, 'quiz_icon', 'quiz'),
+    (PSFortunePlacement.wheelIcon, 'wheel_icon', 'wheel'),
+    (PSFortunePlacement.tasks, 'cash_task', 'cash'),
+    (PSFortunePlacement.quizRewardBanner, 'quizpop_banner', 'pop'),
+    (PSFortunePlacement.wheelRewardBanner, 'wheelpop_banner', 'pop'),
+  ]) {
+    test(
+      'TBA uses the expected endpoint and event properties for $task',
+      () async {
+        const channel = MethodChannel('flutter_tba_info');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (_) async => 'test');
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final previousSink = psFortuneAnalyticsSink;
+        addTearDown(() {
+          psFortuneAnalyticsSink = previousSink;
+          PSFortuneAds.instance.setEventReporter(null);
+        });
+        final endpoint = Uri.parse(PSRequestHelpers.tba_event_Url_debug);
+        expect(Uri.parse(PSRequestHelpers.tba_event_Url), endpoint);
+        const events = [
+          'fa_request',
+          'fa_return',
+          'fa_return_fail',
+          'fa_chance',
+          'fa_impression',
+          'fa_click',
+          'fa_task_complete',
+          'fa_revenue',
+        ];
+        final sent = Completer<void>();
+        final requests = <(String, Uri)>[];
+        final properties = <String, Map<String, dynamic>>{};
+        await http.runWithClient(
+          () async {
+            startPSFortuneAnalytics();
+            for (final event in events) {
+              reportPSFortuneEvent(
+                event,
+                placement,
+                revenue: event == 'fa_revenue' ? 0.5 : null,
+              );
+            }
+            await sent.future.timeout(const Duration(seconds: 5));
+          },
+          () => MockClient((request) async {
+            final event = jsonDecode(request.body) as Map<String, dynamic>;
+            final name = event['infima'] as String;
+            requests.add((name, request.url));
+            properties[name] = event['hermetic'] as Map<String, dynamic>;
+            if (requests.length == events.length) sent.complete();
+            return http.Response('ok', 200);
+          }),
+        );
+        expect(
+          requests,
+          unorderedEquals([for (final event in events) (event, endpoint)]),
+        );
+        final taskFields = {'task_nun_string': task};
+        final pageFields = {...taskFields, 'page': page};
+        expect(properties, {
+          'fa_request': taskFields,
+          'fa_return': taskFields,
+          'fa_return_fail': <String, dynamic>{},
+          'fa_chance': <String, dynamic>{},
+          'fa_impression': pageFields,
+          'fa_click': pageFields,
+          'fa_task_complete': pageFields,
+          'fa_revenue': {...taskFields, 'revenue': 0.5},
+        });
+      },
+    );
+  }
+
   test(
-    'all FortuneAds events use the configured local analytics sender',
+    'TBA upgrades both old H5 show names and preserves page events',
     () async {
-      const channel = MethodChannel('flutter_tba_info');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (_) async => 'test');
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      final previousSink = psFortuneAnalyticsSink;
-      addTearDown(() {
-        psFortuneAnalyticsSink = previousSink;
-        PSFortuneAds.instance.setEventReporter(null);
-      });
-      final endpoint = Uri.parse(PSRequestHelpers.tba_event_Url_debug);
-      expect(Uri.parse(PSRequestHelpers.tba_event_Url), endpoint);
-      const events = [
-        'fa_request',
-        'fa_return',
-        'fa_return_fail',
-        'fa_chance',
-        'fa_impression',
-        'fa_click',
-        'fa_task_complete',
-        'fa_revenue',
-      ];
-      final sent = Completer<void>();
-      final requests = <(String, Uri)>[];
+      final sent = <dynamic>[];
       await http.runWithClient(
         () async {
-          startPSFortuneAnalytics();
-          for (final event in events) {
-            reportPSFortuneEvent(
-              event,
-              PSFortunePlacement.homeIcon,
-              revenue: event == 'fa_revenue' ? 0.5 : null,
-            );
+          for (final name in [' h5_show', 'h5_show', 'hweb_show', 'h5_page']) {
+            await PSRequestHelpers().post({'infima': name, 'hermetic': {}}, 0);
           }
-          await sent.future.timeout(const Duration(seconds: 5));
         },
         () => MockClient((request) async {
-          final event = jsonDecode(request.body) as Map<String, dynamic>;
-          requests.add((event['infima'] as String, request.url));
-          if (requests.length == events.length) sent.complete();
+          sent.add(jsonDecode(request.body)['infima']);
           return http.Response('ok', 200);
         }),
       );
-      expect(
-        requests,
-        unorderedEquals([for (final event in events) (event, endpoint)]),
-      );
+      expect(sent, ['hweb_show', 'hweb_show', 'hweb_show', 'h5_page']);
     },
   );
+
+  test('TBA upgrades legacy task fields only in event properties', () async {
+    final sent = <dynamic>[];
+    await http.runWithClient(
+      () async {
+        for (final fields in [
+          {'task_num': 'quiz_icon'},
+          {'task_num': 3, 'page': 'pop'},
+          {'task_num': 4, 'task_nun_string': 'home_icon'},
+        ]) {
+          await PSRequestHelpers().post({
+            'infima': 'fa_task_complete',
+            'hermetic': fields,
+          }, 0);
+        }
+      },
+      () => MockClient((request) async {
+        sent.add(jsonDecode(request.body)['hermetic']);
+        return http.Response('ok', 200);
+      }),
+    );
+    expect(sent, [
+      {'task_nun_string': 'quiz_icon'},
+      {'task_nun_string': '3', 'page': 'pop'},
+      {'task_nun_string': 'home_icon'},
+    ]);
+  });
 
   test(
     'startup and 30-second scans replay only pending request snapshots',

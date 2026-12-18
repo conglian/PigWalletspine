@@ -49,6 +49,59 @@ void main() {
     });
   });
 
+  test(
+    'quick foreground returns report 841 only once and retain fractions',
+    () {
+      fakeAsync((async) {
+        final clock = async.getClock(DateTime(2026, 12, 16, 10));
+        final uploads = <int>[];
+        final tracker = PSDailyStayTime(
+          preferences: prefs,
+          now: clock.now,
+          stopwatch: clock.stopwatch(),
+          onDayRestored: (_) {},
+          onUpload: (_, seconds) => uploads.add(seconds),
+        );
+        tracker.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        async.elapse(const Duration(seconds: 841, milliseconds: 200));
+        tracker.didChangeAppLifecycleState(AppLifecycleState.hidden);
+        for (var i = 0; i < 2; i++) {
+          tracker.didChangeAppLifecycleState(AppLifecycleState.resumed);
+          async.elapse(const Duration(milliseconds: 400));
+          tracker.didChangeAppLifecycleState(AppLifecycleState.paused);
+        }
+        expect(uploads.where((seconds) => seconds >= 840), [840, 841, 842]);
+        tracker.dispose();
+      });
+    },
+  );
+
+  test(
+    'restores reported seconds across upgrades and same-day restarts',
+    () async {
+      await prefs.setString('ps_stay_time_daily', '2026-12-16:841200000');
+      fakeAsync((async) {
+        final clock = async.getClock(DateTime(2026, 12, 16, 10));
+        final uploads = <int>[];
+        for (final milliseconds in [200, 650, 100]) {
+          final tracker = PSDailyStayTime(
+            preferences: prefs,
+            now: clock.now,
+            stopwatch: clock.stopwatch(),
+            onDayRestored: (_) {},
+            onUpload: (_, seconds) => uploads.add(seconds),
+          );
+          tracker.didChangeAppLifecycleState(AppLifecycleState.resumed);
+          async.elapse(Duration(milliseconds: milliseconds));
+          tracker.didChangeAppLifecycleState(AppLifecycleState.paused);
+          tracker.dispose();
+          async.flushMicrotasks();
+        }
+        expect(uploads, [842]);
+      });
+    },
+  );
+
   test('midnight resets the day while the app remains in foreground', () {
     fakeAsync((async) {
       final clock = async.getClock(DateTime(2026, 12, 15, 23, 57, 30));
@@ -98,6 +151,7 @@ void main() {
       async.elapse(const Duration(milliseconds: 250));
       expect(uploads, [('2026-12-15', 119), ('2026-12-15', 120)]);
       second.didChangeAppLifecycleState(AppLifecycleState.paused);
+      expect(uploads, [('2026-12-15', 119), ('2026-12-15', 120)]);
       second.dispose();
       async.elapse(const Duration(hours: 3));
 

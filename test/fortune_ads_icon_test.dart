@@ -323,6 +323,7 @@ void main() {
       ),
       unorderedEquals([
         for (final placement in placements) ('/api/team', placement.tag),
+        ('/api/team', malformedBanner.tag),
       ]),
     );
     final homeOffer = ads.creative(home).value;
@@ -370,9 +371,7 @@ void main() {
     );
   });
 
-  testWidgets('startup requests have no automatic retry after a failure', (
-    tester,
-  ) async {
+  test('failed offers retry immediately once without a pending file', () async {
     const headers = FortuneAdsHeaders(
       packageName: 'example.test',
       userId: 'test-user',
@@ -387,7 +386,10 @@ void main() {
       PSFortunePlacement.tasks: 0,
       PSFortunePlacement.quizRewardBanner: 403,
       PSFortunePlacement.wheelRewardBanner: 503,
+      PSFortunePlacement.wheelBanner: 200,
     };
+    final directory = await Directory.systemTemp.createTemp('fortune-startup-');
+    addTearDown(() => directory.delete(recursive: true));
     final statusesByTag = statuses.map(
       (placement, status) => MapEntry(placement.tag, status),
     );
@@ -400,34 +402,100 @@ void main() {
           reason: 'test connection failure',
         );
       }
+      if (status == 200) {
+        return ResponseBody.fromString('{"stay":200,"pizza":[]}', 200);
+      }
       return ResponseBody.fromString('', status);
     });
     final api = FortuneAds(headers: () => headers, adapter: adapter);
+    final log = _RecordingLog();
     final ads = PSFortuneAds(
       createApi: (_) => api,
-      cacheDirectory: () async => throw UnsupportedError('test has no cache'),
-      logger: _RecordingLog(),
+      cacheDirectory: () async => directory,
+      logger: log,
     );
     addTearDown(ads.dispose);
 
-    final prefetch = ads.prefetch(
+    await ads.prefetch(
       headers: headers,
       isOrganicUser: true,
       isNewUser: false,
       placements: statuses.keys,
     );
-    await tester.pump(Duration.zero);
-    await prefetch;
-    await tester.pump(const Duration(seconds: 30));
-    expect(
-      adapter.requests.map((request) => request.uri.queryParameters['worth']),
-      unorderedEquals(statusesByTag.keys),
-    );
+    Iterable<String?> requestedTags() =>
+        adapter.requests.map((request) => request.uri.queryParameters['worth']);
+    final retriedTags = [
+      PSFortunePlacement.homeIcon.tag,
+      PSFortunePlacement.tasks.tag,
+      PSFortunePlacement.quizRewardBanner.tag,
+      PSFortunePlacement.wheelRewardBanner.tag,
+    ];
+    final expected = [...statusesByTag.keys, ...retriedTags];
+    expect(requestedTags(), unorderedEquals(expected));
+    expect(log.entries.where((row) => row['event'] == 'retry'), hasLength(4));
+    expect(await _startupRetryFiles(directory), isEmpty);
+    ads.setAppForeground(false);
+    ads.setAppForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(requestedTags(), unorderedEquals(expected));
     for (final placement in statuses.keys) {
       expect(ads.creative(placement).value, isNull, reason: placement.name);
     }
     expect(ads.payoutOffers.value, isEmpty);
   });
+
+  test(
+    'an immediate retry publishes the returned payout task during prefetch',
+    () async {
+      const headers = FortuneAdsHeaders(
+        packageName: 'example.test',
+        userId: 'test-user',
+        advertisingId: 'test-ad-id',
+        countryCode: 'US',
+        networkType: 1,
+      );
+      final directory = await Directory.systemTemp.createTemp(
+        'fortune-startup-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      var attempts = 0;
+      final adapter = _RecordingAdapter((_) {
+        if (++attempts == 1) return ResponseBody.fromString('', 503);
+        return ResponseBody.fromString(
+          jsonEncode({
+            'stay': 200,
+            'pizza': [
+              {
+                'stuff': {
+                  'music': 'retried-task',
+                  'dirt': 'https://example.test/landing',
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+      final ads = PSFortuneAds(
+        createApi: (_) => FortuneAds(headers: () => headers, adapter: adapter),
+        cacheDirectory: () async => directory,
+        logger: _RecordingLog(),
+      );
+      addTearDown(ads.dispose);
+      await ads.prefetch(
+        headers: headers,
+        isOrganicUser: true,
+        isNewUser: false,
+        placements: const [PSFortunePlacement.tasks],
+      );
+      expect(adapter.requests.map((r) => r.uri.queryParameters['worth']), [
+        PSFortunePlacement.tasks.tag,
+        PSFortunePlacement.tasks.tag,
+      ]);
+      expect(ads.payoutOffers.value.single.taskId, 'retried-task');
+      expect(await _startupRetryFiles(directory), isEmpty);
+    },
+  );
 
   test('preserves GIF, WebP and JPEG icon bytes without a POP URL', () async {
     const headers = FortuneAdsHeaders(
@@ -813,6 +881,16 @@ void main() {
     },
   );
 }
+
+Future<List<File>> _startupRetryFiles(Directory directory) => directory
+    .list(recursive: true)
+    .where(
+      (entry) =>
+          entry is File &&
+          entry.uri.pathSegments.last == 'pending_retries.json',
+    )
+    .cast<File>()
+    .toList();
 
 class _RecordingAdapter implements HttpClientAdapter {
   _RecordingAdapter(this.respond);

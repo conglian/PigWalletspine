@@ -21,27 +21,27 @@ void main() {
     expect(topOnLoads(), 1);
     expect(cloudXLoads(), 1);
 
-    await ads.emit('OnRewardedLoadFailedEvent', rewardedId);
-    await ads.emit('OnRewardedLoadFailedEvent', rewardedId);
+    await ads.emit('loadFailed', rewardedId);
+    await ads.emit('loadFailed', rewardedId);
     await tester.pump(const Duration(seconds: 3));
     expect(cloudXLoads(), 1);
     await tester.pump(const Duration(seconds: 1));
     expect(cloudXLoads(), 2);
-    await ads.emit('OnRewardedLoadedEvent', rewardedId);
+    await ads.emit('loaded', rewardedId);
     expect(topOnLoads(), 1);
 
     final reward = ads.show('reload_rv');
     await tester.pump();
-    await ads.emit('OnRewardedDisplayedEvent', rewardedId);
-    await ads.emit('OnRewardedHiddenEvent', rewardedId);
+    await ads.emit('displayed', rewardedId);
+    await ads.emit('closed', rewardedId);
     expect(reward.closeResults, [true]);
     expect(cloudXLoads(), 3);
-    await ads.emit('OnRewardedLoadFailedEvent', rewardedId);
+    await ads.emit('loadFailed', rewardedId);
     await tester.pump(const Duration(seconds: 3));
     expect(cloudXLoads(), 3);
     await tester.pump(const Duration(seconds: 1));
     expect(cloudXLoads(), 4);
-    await ads.emit('OnRewardedLoadedEvent', rewardedId);
+    await ads.emit('loaded', rewardedId);
 
     var topOnRequests = 1;
     for (final seconds in [4, 8, 16, 32, 64, 64]) {
@@ -60,11 +60,11 @@ void main() {
     expect(cloudXLoads(), 5);
 
     await ads.emitTopOnInterstitial('interstitialAdFailToLoadAD');
-    await ads.emit('OnRewardedLoadFailedEvent', rewardedId);
+    await ads.emit('loadFailed', rewardedId);
     await tester.pump(const Duration(seconds: 3));
     expect(topOnLoads(), topOnRequests);
     expect(cloudXLoads(), 5);
-    await ads.emit('OnRewardedLoadedEvent', rewardedId);
+    await ads.emit('loaded', rewardedId);
     await tester.pump(const Duration(seconds: 1));
     expect(topOnLoads(), ++topOnRequests);
     expect(cloudXLoads(), 5);
